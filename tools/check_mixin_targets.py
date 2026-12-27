@@ -33,8 +33,7 @@ MEMBER = re.compile(
     r"\(([^)]*)\)", re.S)
 METHOD_ATTR = re.compile(r"method\s*=\s*\"([^\"]+)\"")
 SHADOW_FIELD = re.compile(
-    r"@Shadow[^\n]*\n\s*(?:@\w+[^\n]*\n\s*)*[^\n;]*?\b([A-Za-z_$][A-Za-z0-9_$]*)"
-    r"[ \t]*(?:=[^;\n]*)?;")
+    r"@Shadow\b[^\n;{}=]*?\b([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=[^;\n]*)?;")
 ACCESSOR = re.compile(r"@(Accessor|Invoker)\(\s*(?:value\s*=\s*)?\"([^\"]+)\"")
 # The declaration that follows an @Accessor/@Invoker, used to see whether the mixin's own method is static.
 # A static target needs a static mixin method and the other way round; the wrong form compiles and then fails
