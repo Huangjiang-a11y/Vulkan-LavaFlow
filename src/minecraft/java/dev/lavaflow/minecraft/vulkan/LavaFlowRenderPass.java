@@ -385,6 +385,15 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         resumeRenderPass = 0;
         clearDepthRenderPass = 0;
         pendingDepthClearInline = false;
+        // 这些字段只在 legacy layout 路径里建立；对象从池中复用到动态渲染通道时若不清掉，
+        // ensureBegun/prepareAttachmentsForResume 会误走多子通道路径、用上一份的视图数组。
+        layoutViews = null;
+        layoutFormats = null;
+        layoutLoadOps = null;
+        layoutStoreFlags = null;
+        depthStore = false;
+        depthLayoutIndex = -1;
+        subpassDraws = null;
 
         int colorSlots = colorSlotCount();
         RenderPassDescriptor.Attachment depth = depthAttachment();
@@ -449,7 +458,6 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             // 子通道统计每轮都要清零：通道对象从池子里复用，上一轮的计数与管线名不能带过来，
             // 否则单子通道的通道也会顶着 OIT 的管线名和几十笔计数上报。放在分支之外，
             // 走 layout 路径（多子通道）与走老路径都得清。
-            subpassDraws = null;
             if (descriptor.layout().subpasses().size() > 1 && !attachmentsHaveViews() && !noViewWarned) {
                 // 多子通道通道的附件必须都有视图，否则只能退回单子通道通道：前端按子通道绑的
                 // 管线与输入附件会全部错位，画面上是随机的东西。不留一句证词，事后只能靠猜。
@@ -460,13 +468,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             if ((descriptor.layout().subpasses().size() > 1 || hasTransientAttachment()) && attachmentsHaveViews()) {
                 layoutRenderPass(depthLoadOp);
             } else {
-                // pass 对象会被复用：上一轮若走过多子通道路径，layoutViews 必须清掉，
-                // 否则 beginLegacy 会拿废数组去建帧缓冲。
-                layoutViews = null;
-                layoutFormats = null;
-                layoutLoadOps = null;
-                layoutStoreFlags = null;
-        boolean depthStoreFlag = depth == null || depth.store();
+                boolean depthStoreFlag = depth == null || depth.store();
                 renderPass = context.legacyRenderPass(colorFormats, colorLoadOps, colorStores,
                         depthFormat, depthLoadOp, depthStoreFlag);
             }
@@ -792,6 +794,16 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         }
         RenderPassDescriptor.Attachment d = depthView == null ? null : depthAttachment();
         return d == null || d.store();
+    }
+
+    /** 这次真正建出来的 VkRenderPass 是否带多个子通道（附件缺视图退回单子通道时不算）。 */
+    private boolean multiSubpass() {
+        return layoutViews != null && descriptor.layout().subpasses().size() > 1;
+    }
+
+    /** 当前这次 begin 走的是不是动态渲染（多子通道/缺视图退回 legacy 时 renderPass 非零）。 */
+    boolean dynamicPass() {
+        return context.dynamicRendering() && renderPass == 0;
     }
 
     /**
@@ -1207,7 +1219,9 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private void maybeSplitForGeometryBudget(long incomingVertices) {
         if (maxPassVertices <= 0L || incomingVertices <= 0L) return;
         if (!begun || ended || passVertices == 0L) return;
-        if (descriptor.layout().subpasses().size() > 1) return;
+        if (multiSubpass()) return;
+        // DONT_STORE 的附件重开时只能按 DONT_CARE 载入，前半段内容会丢；这种通道不拆。
+        if (!allAttachmentsStored()) return;
         if (passVertices + incomingVertices <= maxPassVertices) return;
         splitPassForGeometryBudget();
     }
@@ -1329,7 +1343,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             encoder.flushPendingBarriersOut(stack);
         }
         int subpasses = descriptor.layout().subpasses().size();
-        if ((subpasses > 1 || activeSubpass > 0) && MULTISUBPASS_EXCLUSIVE_REPORTED.compareAndSet(false, true)) {
+        if ((multiSubpass() || activeSubpass > 0) && MULTISUBPASS_EXCLUSIVE_REPORTED.compareAndSet(false, true)) {
             System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
                     LavaFlowLog.t("[split] 多子通道通道被通道外命令拆开，DONT_STORE 附件内容与子通道中间状态可能丢失: ",
                             "[split] multi-subpass pass split for an external command; DONT_STORE contents and intermediate subpass state may be lost: ")
@@ -1475,16 +1489,23 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         // 记的 activeSubpass）已经不在同一位置，后续 nextSubpass 全部错位。
         // 真机表现：全透明场景（Lightmap 第一次被采样发生在 OIT 内部）时地形一闪一闪，
         // 放一个不透明方块（Solid 通道先采样、提前转过布局）就立刻不闪。
-        // 这里改成把采样转换排到通道末尾，让编码器在 endPassNow 里发出去。
-        if (descriptor.layout().subpasses().size() > 1) {
+        // 这里不拆，改为在触发这次采样的绘制之前就地发出转换。
+        if (multiSubpass()) {
             if (MULTISUBPASS_SPLIT_REPORTED.compareAndSet(false, true)) {
                 System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
-                        LavaFlowLog.t("[split] 多子通道通道不拆，采样转换推迟到通道末尾: ",
-                                "[split] multi-subpass pass not split; sampled transitions deferred to its end: ")
+                        LavaFlowLog.t("[split] 多子通道通道不拆，采样转换就地发出: ",
+                                "[split] multi-subpass pass not split; sampled transitions recorded in place: ")
                                 + line);
             }
+            // 不能只入队：下一笔绘制入口才去 flush 的话，触发这次转换的当前绘制仍按旧布局采样。
+            // 立刻把屏障录在它前面（legacy 通道内允许图形阶段之间的转换，见 flushPendingBarriersIn）。
             for (LavaFlowGpuTexture texture : sampled) {
                 if (texture.effectiveLayout() != want) encoder.transitionTo(texture, want);
+            }
+            if (encoder.hasPendingBarriersIn()) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    encoder.flushPendingBarriersIn(stack);
+                }
             }
             return;
         }
@@ -1698,7 +1719,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
      * 单子通道 layout 上没有子通道可推进，直接返回。
      */
     @Override public void nextSubpass() {
-        if (descriptor.layout().subpasses().size() <= 1 || ended) return;
+        if (!multiSubpass() || ended) return;
         // 没有 render pass 就没有子通道可推（多子通道通道已强制走 legacy，这里是兜底：
         // 真进了动态渲染，vkCmdNextSubpass 是非法调用，不如把它变成一条明确的账目错误）。
         if (renderPass == 0) {
@@ -1912,7 +1933,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             return;
         }
         if (indexInfo.isDirect()) {
-            int requiredInts = drawCount * (VkMultiDrawIndexedInfoEXT.SIZEOF / Integer.BYTES);
+            long requiredInts = (long) drawCount * (VkMultiDrawIndexedInfoEXT.SIZEOF / Integer.BYTES);
             if (requiredInts > indexInfo.remaining()) {
                 throw new IllegalArgumentException("drawCount " + drawCount + " requires " + requiredInts
                         + " ints but indexInfo has only " + indexInfo.remaining() + " remaining");
@@ -1975,7 +1996,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                                      int firstInstance, int drawCount) {
         boolean direct = indexInfo.isDirect();
         if (direct) {
-            int requiredInts = drawCount * INDEXED_INFO_INTS;
+            long requiredInts = (long) drawCount * INDEXED_INFO_INTS;
             if (requiredInts > indexInfo.remaining()) {
                 throw new IllegalArgumentException("drawCount " + drawCount + " requires " + requiredInts
                         + " ints but indexInfo has only " + indexInfo.remaining() + " remaining");
@@ -1984,7 +2005,11 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         int recordInts = INDEXED_INFO_INTS;
         long baseAddress = direct ? MemoryUtil.memAddress(indexInfo) : 0L;
         int basePosition = direct ? 0 : indexInfo.position();
-        int required = drawCount * VkDrawIndexedIndirectCommand.SIZEOF;
+        long requiredLong = (long) drawCount * VkDrawIndexedIndirectCommand.SIZEOF;
+        if (requiredLong > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("drawCount " + drawCount + " indirect commands exceed 2 GiB");
+        }
+        int required = (int) requiredLong;
         if (packedCommands.capacity() < required) {
             MemoryUtil.memFree(packedCommands);
             packedCommands = MemoryUtil.memAlloc(required);
@@ -2140,7 +2165,18 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         // Copy the range out in one sequential pass before reading fields from it. The allocation asks for
         // host-cached memory, but that is a preference: where the device offers only uncached host memory this
         // keeps the cost of reading it to one streaming copy instead of many narrow reads.
-        int bytes = count * VkDrawIndexedIndirectCommand.SIZEOF;
+        long bytesLong = (long) count * VkDrawIndexedIndirectCommand.SIZEOF;
+        if (bytesLong > Integer.MAX_VALUE) {
+            for (int draw = 0; draw < count; draw++) {
+                vkCmdDrawIndexedIndirect(encoder.commandBuffer(), parameters.handle(),
+                        buffer.offset() + (long) draw * VkDrawIndexedIndirectCommand.SIZEOF,
+                        1, VkDrawIndexedIndirectCommand.SIZEOF);
+            }
+            noteUnknownIndirectCommands(count);
+            LavaFlowFrameStats.indirectSplit(count);
+            return;
+        }
+        int bytes = (int) bytesLong;
         long base = encoder.readbackScratch(bytes);
         if (!parameters.tryReadBack(buffer.offset(), bytes, base)) {
             for (int draw = 0; draw < count; draw++) {
@@ -2212,7 +2248,9 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             return -1L;
         }
         int stride = indexed ? VkDrawIndexedIndirectCommand.SIZEOF : VkDrawIndirectCommand.SIZEOF;
-        int bytes = count * stride;
+        long bytesLong = (long) count * stride;
+        if (bytesLong > Integer.MAX_VALUE) return -1L;
+        int bytes = (int) bytesLong;
         long base = encoder.readbackScratch(bytes);
         if (!parameters.tryReadBack(offset, bytes, base)) return -1L;
         long vertices = 0L;
@@ -2293,7 +2331,18 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }
-        int bytes = count * VkDrawIndirectCommand.SIZEOF;
+        long bytesLong = (long) count * VkDrawIndirectCommand.SIZEOF;
+        if (bytesLong > Integer.MAX_VALUE) {
+            for (int draw = 0; draw < count; draw++) {
+                vkCmdDrawIndirect(encoder.commandBuffer(), parameters.handle(),
+                        buffer.offset() + (long) draw * VkDrawIndirectCommand.SIZEOF,
+                        1, VkDrawIndirectCommand.SIZEOF);
+            }
+            noteUnknownIndirectCommands(count);
+            LavaFlowFrameStats.indirectSplit(count);
+            return;
+        }
+        int bytes = (int) bytesLong;
         long base = encoder.readbackScratch(bytes);
         if (!parameters.tryReadBack(buffer.offset(), bytes, base)) {
             for (int draw = 0; draw < count; draw++) {

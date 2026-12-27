@@ -386,10 +386,14 @@ public final class LavaFlowFrameStats {
      * <p>超过 50ms 的单条会立刻打一行（带名字）：进世界那几秒的卡顿如果真是着色器编译，这一行就是
      * 直接证据——聚合统计在启动期会被基线吞掉，逐条打白名单式的慢项反而可靠。
      */
-    public static void mapRecorded() { mapCalls++; }
+    public static void mapRecorded() {
+        if (!ENABLED) return;
+        mapCalls++;
+    }
 
     /** 记一笔 writeToBuffer 的形状（是否 MAP_WRITE、能否映射、是否在通道外）。 */
     public static void uploadShape(boolean mapWrite, boolean hostVisible, boolean outsidePass, long bytes) {
+        if (!ENABLED) return;
         if (mapWrite) uploadsMapWrite++;
         if (hostVisible) uploadsHostVisible++;
         if (outsidePass) uploadsOutsidePass++;
@@ -398,9 +402,13 @@ public final class LavaFlowFrameStats {
     }
 
     /** 一笔上传跳过了设备拷贝，直接写进常驻映射。 */
-    public static void directWriteRecorded() { directWrites++; }
+    public static void directWriteRecorded() {
+        if (!ENABLED) return;
+        directWrites++;
+    }
 
     public static void pipelineCreated(String name, long nanos) {
+        if (!ENABLED) return;
         pipelinesCreated++;
         pipelineNanos += nanos;
         if (nanos >= SLOW_PIPELINE_NANOS) {
@@ -439,7 +447,7 @@ public final class LavaFlowFrameStats {
 
     /** 记一笔主机到设备的缓冲上传：{@code writeToBuffer} 的实际字节数。 */
     public static void bufferUploaded(long bytes) {
-        if (bytes <= 0) return;
+        if (!ENABLED || bytes <= 0) return;
         uploadCalls++;
         uploadBytes += bytes;
     }

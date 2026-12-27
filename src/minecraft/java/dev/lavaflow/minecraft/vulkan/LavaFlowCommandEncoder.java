@@ -1027,12 +1027,15 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     /** begin 命令已经真正录进命令缓冲（首次或拆通道后重开）；合并续画也走这里。 */
     void markPassBegun() {
         passBegun = true;
+        // 真正开始了一次通道（合并续画也算）：重复深度清屏的跳过判断必须看见中间开过通道。
+        renderPassEpoch++;
     }
 
     /** 真正发出了一次 vkCmdBeginRenderPass / vkCmdBeginRendering（含拆通道重开）。 */
     void markPassBeginCommand() {
         passBegun = true;
         passBeginCommands++;
+        renderPassEpoch++;
     }
 
     /** 通道结束命令已经不能再往通道里录东西了（end() 非推迟分支与 endPassNow）。 */
@@ -1935,7 +1938,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     void flushPendingBarriersIn(MemoryStack stack) {
         if (pendingTransitionsIn.isEmpty() && pendingBufferWriteBarriersIn == 0) return;
 
-        if (context.dynamicRendering() && insideBegunPass()) {
+        // 只有真正的动态渲染通道不能录 pipeline barrier；多子通道通道在动态渲染设备上仍走 legacy。
+        if (insideBegunPass() && activeRenderPass != null && activeRenderPass.dynamicPass()) {
             return; // Will be flushed at endPassNow()
         }
 

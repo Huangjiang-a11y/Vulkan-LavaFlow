@@ -948,6 +948,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     .robustBufferAccess(supported.robustBufferAccess())
                     .samplerAnisotropy(supported.samplerAnisotropy())
                     .fillModeNonSolid(fillModeNonSolid)
+                    .drawIndirectFirstInstance(drawIndirectFirstInstance)
                     .multiDrawIndirect(multiDrawIndirect);
             long featureChain = NULL;
             boolean wantDynamic = dynamicRendering && !forceLegacyRenderPass();

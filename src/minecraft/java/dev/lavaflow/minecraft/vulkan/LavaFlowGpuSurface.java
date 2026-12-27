@@ -114,7 +114,7 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
                         capabilities.minImageExtent().height(), capabilities.maxImageExtent().height());
             }
 
-            destroySwapchain();
+            destroySwapchain(true);
 
             int[] format = chooseSurfaceFormat(stack);
             int imageCount = Math.max(3, capabilities.minImageCount());
@@ -324,7 +324,7 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
         if (swapchain == NULL || outOfDate) throw new IllegalStateException("Swapchain is not configured or is out of date");
     }
 
-    private void destroySwapchain() {
+    private void destroySwapchain(boolean recreateAcquireSemaphores) {
         if (swapchain == NULL) return;
         vkDeviceWaitIdle(context.device());
         for (long semaphore : presentSemaphores)
@@ -334,12 +334,24 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
         images = new long[0];
         presentSemaphores = new long[0];
         currentImage = NO_IMAGE;
+        if (!recreateAcquireSemaphores) return;
+        // 已经 acquire 成功但还没被某次 submit wait 消费掉的信号量仍停在 signaled，vkDeviceWaitIdle
+        // 不会把它恢复成 unsignaled；下一轮 acquire 复用同一句柄会违反 VUID-vkAcquireNextImageKHR-semaphore-01779。
+        // 换新交换链时把 acquire 信号量一并换掉，旧的销毁即可。
+        for (int i = 0; i < acquireSemaphores.length; i++) {
+            if (acquireSemaphores[i] != NULL) {
+                vkDestroySemaphore(context.device(), acquireSemaphores[i], null);
+                acquireSemaphores[i] = NULL;
+            }
+        }
+        createAcquireSemaphores();
+        acquireSemaphoreIndex = acquireSemaphores.length - 1;
     }
 
     @Override
     public void close() {
         if (closed) return;
-        destroySwapchain();
+        destroySwapchain(false);
         for (int i = 0; i < acquireSemaphores.length; i++) {
             if (acquireSemaphores[i] != NULL) {
                 vkDestroySemaphore(context.device(), acquireSemaphores[i], null);
