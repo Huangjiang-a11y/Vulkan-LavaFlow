@@ -587,7 +587,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         prepareSlot((slotIndex + 1) % SUBMIT_SLOTS);
         // 官方在提交后立刻 awaitSubmitCompletion(currentSubmitIndex - 2) 把在飞提交压住；这里是更
         // 强的一档：等这一次跑完再返回，于是"上一次提交里写的、下一次提交要读的"绝无重叠可能。
-        if (LavaFlowSync.SERIALIZE_SUBMIT) awaitSlotCompletion(submittedSlot);
+        if (LavaFlowSync.serializeSubmit()) awaitSlotCompletion(submittedSlot);
     }
 
     /** 等某个提交槽真正跑完，并把它的资源交还给设备（与 prepareSlot 里复用槽时做的事一致）。 */
@@ -600,6 +600,11 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         target.inFlight = false;
         device.completeSubmit(target.batch);
         target.batch = null;
+        // 与 prepareSlot 的槽复用回读保持同一顺序：先读帧起止时间戳，拿到 frameStartTicks，
+        // 再算逐通道耗时。这里漏掉 readGpuTime 时 frameStartTicks 永远是 -1，readPassGpuTimes
+        // 会直接早退，于是 serializeSubmit 下 gpu=- 且 passes=0.0，查询结果也再没人读。
+        target.frameStartTicks = -1;
+        readGpuTime(index);
         readPassGpuTimes(index);
     }
 

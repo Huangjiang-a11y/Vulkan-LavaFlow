@@ -97,6 +97,66 @@ class LavaFlowPassGpuTimingTest {
     }
 
     @Test
+    void serializedSubmitStillTimesTheFrameAndPass() throws Exception {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assertTrue(LavaFlowFrameStats.enabled(), "-Dlavaflow.frameStats=true 未启用时这条用例没有意义");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.passGpuTiming", "true",
+                "lavaflow.serializeSubmit", "true",
+                "lavaflow.validation", "true"));
+        LavaFlowDevice device = null;
+        LavaFlowGpuTexture target = null;
+        GpuTextureView view = null;
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+            device = new LavaFlowDevice();
+            assumeTrue(device.context().timestampsSupported(),
+                    "该设备的图形队列不报告 timestamp 位数，计时本来就不会有值");
+            target = new LavaFlowGpuTexture(device,
+                    GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
+                    "serialized timing target", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            view = device.createTextureView(target, 0, 1);
+            RenderPassLayout passLayout = RenderPassLayout.simple("lavaflow test", GpuFormat.RGBA8_UNORM, 1);
+            RenderPassDescriptor.Builder passBuilder = RenderPassDescriptor.builder(() -> LABEL, passLayout);
+            passBuilder.withAttachment(view, new Vector4f(0.0f, 0.0f, 0.0f, 1.0f));
+            RenderPassDescriptor descriptor = passBuilder.build(new RenderPass.RenderArea(0, 0, SIZE, SIZE));
+
+            long gpuSamplesBefore = LavaFlowFrameStats.gpuFramesTotal();
+            double gpuMillisBefore = LavaFlowFrameStats.gpuMillisTotal();
+            long passSamplesBefore = LavaFlowFrameStats.timedPassSamples();
+            double passMillisBefore = LavaFlowFrameStats.passGpuFrameTotal();
+            CommandEncoderBackend encoder = device.createCommandEncoder();
+            // serializeSubmit 在每次 submit 返回前就等了 fence，回读必须在这一步完成；
+            // 若只回读逐通道而漏了 readGpuTime，frameStartTicks 保持 -1，两个样本都会是 0。
+            for (int i = 0; i < 3; i++) {
+                encoder.createRenderPass(descriptor);
+                encoder.submitRenderPass();
+                encoder.submit();
+            }
+            long gpuSamples = LavaFlowFrameStats.gpuFramesTotal() - gpuSamplesBefore;
+            long passSamples = LavaFlowFrameStats.timedPassSamples() - passSamplesBefore;
+            assertEquals(3, gpuSamples,
+                    "serializeSubmit 下每次提交都应立即回读到一帧 GPU 时间；样本缺失说明 awaitSlotCompletion 漏了 readGpuTime");
+            assertEquals(3, passSamples,
+                    "serializeSubmit 下每次提交都应立即回读到通道 GPU 时间；frameStartTicks 为 -1 时 readPassGpuTimes 会直接早退");
+            assertTrue(LavaFlowFrameStats.gpuMillisTotal() > gpuMillisBefore,
+                    "serializeSubmit 下 gpu_ms 累计应增长，否则汇总里仍是 gpu=-");
+            assertTrue(LavaFlowFrameStats.passGpuFrameTotal() > passMillisBefore,
+                    "serializeSubmit 下每帧通道总时长应增长，否则 outside 与 passes 仍算不出来");
+        } finally {
+            if (view != null) view.close();
+            if (target != null) target.close();
+            if (device != null) {
+                device.completePending();
+                device.close();
+            }
+            restore(saved);
+            SDL_Quit();
+        }
+    }
+
+    @Test
     void passTimingIsOffUnlessAsked() throws Exception {
         assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
         assertTrue(LavaFlowFrameStats.enabled(), "-Dlavaflow.frameStats=true 未启用时这条对照没有意义");

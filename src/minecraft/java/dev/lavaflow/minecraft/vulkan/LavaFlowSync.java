@@ -85,8 +85,15 @@ final class LavaFlowSync {
     static final boolean DIRECT_WRITES =
             !"false".equals(System.getProperty("lavaflow.directWrites", "true"));
 
-    /** 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。 */
-    static final boolean SERIALIZE_SUBMIT = Boolean.getBoolean("lavaflow.serializeSubmit");
+    /**
+     * 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。
+     *
+     * <p>每次现读属性而不是存成 {@code static final}：测试要在同一个 JVM 里用
+     * {@code setSwitches} 开关它，缓存成常量后测试改属性也不会生效。
+     */
+    static boolean serializeSubmit() {
+        return Boolean.getBoolean("lavaflow.serializeSubmit");
+    }
 
     /**
      * 诊断开关：把纯间接参数缓冲分配成 host-visible，并把 {@code writeToBuffer} 直接写进它的
@@ -103,7 +110,7 @@ final class LavaFlowSync {
         LavaFlowLog.info("config", "sync copyBarrier=" + (NARROW_BARRIER ? "narrow(legacy)"
         : "global(" + (COPY_BARRIER_EAGER ? "eager" : "deferred") + ", per copy)")
                         + " warBarrier=" + COPY_WAR_BARRIER
-                        + " serializeSubmit=" + SERIALIZE_SUBMIT
+                        + " serializeSubmit=" + serializeSubmit()
                         + " directWrites=" + DIRECT_WRITES
                         + " forceIndirectExpand=" + FORCE_INDIRECT_EXPAND);
     }
