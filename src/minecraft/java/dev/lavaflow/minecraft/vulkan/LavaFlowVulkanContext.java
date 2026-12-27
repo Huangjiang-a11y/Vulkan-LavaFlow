@@ -942,6 +942,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             VkPhysicalDeviceFeatures supported = VkPhysicalDeviceFeatures.calloc(stack);
             vkGetPhysicalDeviceFeatures(physicalDevice, supported);
             VkPhysicalDeviceFeatures enabled = VkPhysicalDeviceFeatures.calloc(stack)
+                    .robustBufferAccess(supported.robustBufferAccess())
                     .samplerAnisotropy(supported.samplerAnisotropy())
                     .fillModeNonSolid(fillModeNonSolid)
                     .multiDrawIndirect(multiDrawIndirect);

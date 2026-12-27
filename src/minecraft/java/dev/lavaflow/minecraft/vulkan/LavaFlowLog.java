@@ -66,6 +66,8 @@ public final class LavaFlowLog {
         return v != null && v.toLowerCase(java.util.Locale.ROOT).contains("true");
     }
     static final boolean LOG_PACK = Boolean.getBoolean("lavaflow.logPack");
+    /** {@code -Dlavaflow.traceIndirect=true}：逐笔打印间接参数写入与 drawIndexedIndirect 的 slice 范围。 */
+    static final boolean TRACE_INDIRECT = Boolean.getBoolean("lavaflow.traceIndirect");
     /**
      * {@code -Dlavaflow.debugSubpasses=true}：多子通道通道结束时，打出"每个子通道里有哪几条管线、
      * 各画了几笔"。用它分辨"前端根本没画某个子通道"和"画了但结果不对"——OIT 的水发黑就是
@@ -189,6 +191,7 @@ public final class LavaFlowLog {
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并诊断"},
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并候选/原因"},
             {"minimalExtensions", "lavaflow.minimalExtensions", "最少扩展(仅当前版本核心)"},
+            {"traceIndirect", "lavaflow.traceIndirect", "间接参数写入/绘制跟踪"},
         };
         StringBuilder line = new StringBuilder("[lavaflow:config] ");
         int on = 0;

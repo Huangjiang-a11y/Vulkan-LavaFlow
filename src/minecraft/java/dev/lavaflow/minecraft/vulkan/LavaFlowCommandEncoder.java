@@ -221,6 +221,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private boolean lastMergeStored;
     private final java.util.Set<String> mergeCandidatesReported = new java.util.HashSet<>();
     private final java.util.Set<String> mergeDeferNotes = new java.util.HashSet<>();
+    /** 通道已 begin 后调用通道外命令的诊断：每种 op+通道标签只报一次。 */
+    private final java.util.Set<String> copyInPassReported = new java.util.HashSet<>();
     /**
      * 挂起通道的计时槽。vkCmdWriteTimestamp 只许录在渲染通道之外，所以通道被推迟结束时不能照常
      * 写时间戳——留到 endPassNow 真正结束之后再写。合并成功时保留最早那一个，两段合起来的时长
@@ -913,6 +915,56 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         if (pendingPassEnd) endPassNow();
     }
 
+    /**
+     * 非绘制命令（拷贝/清屏/写时间戳等）的入口守卫：先把挂起的通道合并收掉；若当前通道已经
+     * begin 且还开着，就先物理结束它，让命令落在通道外，返回的 pass 必须在命令结束后
+     * {@link LavaFlowRenderPass#resumeAfterExclusiveCommand()} 以 LOAD 续上。
+     *
+     * <p>以前只调 closeDeferredPass()，只处理 pendingPassEnd，没处理 renderPassOpen && passBegun
+     * 的通道：vkCmdCopyBuffer / CopyBufferToImage / Clear*Image / ResetQueryPool / WriteTimestamp
+     * 被直接录进还开着的 render pass，验证层非法，真机可能表现为 VK_ERROR_DEVICE_LOST。
+     */
+    private LavaFlowRenderPass beginExclusiveCommand(String op) {
+        closeDeferredPass(op);
+        if (!insideBegunPass()) return null;
+        LavaFlowRenderPass pass = activeRenderPass;
+        if (pass == null) return null;
+        if (copyInPassReported.add(op + "|" + pass.passLabel())) {
+            System.err.println("[lavaflow:copy-in-pass] " + op
+                    + " called inside begun pass \"" + pass.passLabel()
+                    + "\" (renderPassOpen=" + renderPassOpen + " passBegun=" + passBegun
+                    + "); ending the pass, recording outside, then resuming with LOAD. caller="
+                    + externalCaller());
+            System.err.flush();
+        }
+        LavaFlowFrameStats.passSplit();
+        pass.suspendForExclusiveCommand(op);
+        return pass;
+    }
+
+    private void finishExclusiveCommand(LavaFlowRenderPass suspended) {
+        if (suspended != null) suspended.resumeAfterExclusiveCommand();
+    }
+
+    /** 第一条不在本包编码器/通道实现里的调用栈帧，诊断通道内非法命令时定位调用来源。 */
+    private static String externalCaller() {
+        StackTraceElement[] trace = new Throwable().getStackTrace();
+        StringBuilder sb = new StringBuilder();
+        int shown = 0;
+        for (StackTraceElement frame : trace) {
+            String cls = frame.getClassName();
+            if (cls.equals(LavaFlowCommandEncoder.class.getName())
+                    || cls.equals(LavaFlowRenderPass.class.getName())
+                    || cls.startsWith("dev.lavaflow.minecraft.vulkan.LavaFlowCommandEncoder$")
+                    || cls.startsWith("dev.lavaflow.minecraft.vulkan.LavaFlowRenderPass$")) continue;
+            if (shown > 0) sb.append(" <- ");
+            sb.append(frame.getClassName()).append('.').append(frame.getMethodName())
+                    .append(':').append(frame.getLineNumber());
+            if (++shown >= 3) break;
+        }
+        return sb.length() == 0 ? "?" : sb.toString();
+    }
+
     void endPassNow() {
         if (!pendingPassEnd) return;
         boolean wasDynamic = pendingPassDynamic;
@@ -1046,34 +1098,31 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     }
 
     @Override public void clearColorTexture(GpuTexture gpuTexture, Vector4fc color) {
-        closeDeferredPass("clearColorTexture");
-        LavaFlowGpuTexture texture = texture(gpuTexture);
-        if (renderPassOpen && !warnedClearInsidePass) {
-            warnedClearInsidePass = true;
-            LOGGER.log(System.Logger.Level.WARNING,
-                    "clearColorTexture called while a render pass is open: its layout transition "
-                    + "queues into the in-pass list and the clear would run in the old layout. "
-                    + "The caller has to end the pass first.");
-        }
-        try (MemoryStack stack = stackPush()) {
-            int previous = texture.effectiveLayout();
-            boolean keepLayout = LavaFlowVk.clearGen() && previous == VK_IMAGE_LAYOUT_GENERAL;
-            if (!keepLayout) {
-                transitionTo(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                // transitionTo 只是排队，真正发屏障要等 flushPendingBarriersOut。清屏命令一旦跑在
-                // 旧布局上，驱动直接丢弃这条清除 —— 内容没清、也不报错。所以先把转换逼出来。
-                flushPendingBarriersOut(stack);
+        LavaFlowRenderPass suspended = beginExclusiveCommand("clearColorTexture");
+        try {
+            LavaFlowGpuTexture texture = texture(gpuTexture);
+            try (MemoryStack stack = stackPush()) {
+                int previous = texture.effectiveLayout();
+                boolean keepLayout = LavaFlowVk.clearGen() && previous == VK_IMAGE_LAYOUT_GENERAL;
+                if (!keepLayout) {
+                    transitionTo(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    // transitionTo 只是排队，真正发屏障要等 flushPendingBarriersOut。清屏命令一旦跑在
+                    // 旧布局上，驱动直接丢弃这条清除 —— 内容没清、也不报错。所以先把转换逼出来。
+                    flushPendingBarriersOut(stack);
+                }
+                VkClearColorValue clear = VkClearColorValue.calloc(stack).float32(stack.floats(color.x(), color.y(), color.z(), color.w()));
+                VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .baseMipLevel(0).levelCount(texture.getMipLevels()).baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
+                vkCmdClearColorImage(commandBuffer, texture.handle(),
+                        keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
+                if (!keepLayout) {
+                    restoreAfterClear(texture, previous);
+                    // 同理反过来：恢复布局的屏障必须在清除之后发，否则后面的绘制读到的是没清的内容。
+                    flushPendingBarriersOut(stack);
+                }
             }
-            VkClearColorValue clear = VkClearColorValue.calloc(stack).float32(stack.floats(color.x(), color.y(), color.z(), color.w()));
-            VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(texture.getMipLevels()).baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
-            vkCmdClearColorImage(commandBuffer, texture.handle(),
-                    keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
-            if (!keepLayout) {
-                restoreAfterClear(texture, previous);
-                // 同理反过来：恢复布局的屏障必须在清除之后发，否则后面的绘制读到的是没清的内容。
-                flushPendingBarriersOut(stack);
-            }
+        } finally {
+            finishExclusiveCommand(suspended);
         }
     }
     @Override public void clearColorAndDepthTextures(GpuTexture color, Vector4fc value, GpuTexture depth, double depthValue) {
@@ -1104,17 +1153,23 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     : "渲染区域 " + pendingW + "x" + pendingH + " 不等于深度图 "
                             + texture.getWidth(0) + "x" + texture.getHeight(0)));
         }
-        closeDeferredPass("clearDepthTexture");
-        // 能当渲染目标的深度图（主深度就是）一律推迟到它那个通道开头就地清：
-        // legacy 通道是 DONT_CARE + vkCmdClearAttachments，动态渲染是 loadOp，两种都省掉
-        // 两次整图布局转换。以前这条只给 dynamicRendering 开着，于是本机
-        // （dynamicRendering=false）每帧两次清深度全走 TRANSFER_DST：一次全屏写 +
-        // 两条屏障，白白付掉。其余（例如清完要采样、不当附件的图）仍按旧写法立即清。
-        if ((texture.usage() & GpuTexture.USAGE_RENDER_ATTACHMENT) != 0) {
-            pendingDepthClears.put(texture, value);
-            return;
+        LavaFlowRenderPass suspended = beginExclusiveCommand("clearDepthTexture");
+        try {
+            // 能当渲染目标的深度图（主深度就是）一律推迟到它那个通道开头就地清：
+            // legacy 通道是 DONT_CARE + vkCmdClearAttachments，动态渲染是 loadOp，两种都省掉
+            // 两次整图布局转换。以前这条只给 dynamicRendering 开着，于是本机
+            // （dynamicRendering=false）每帧两次清深度全走 TRANSFER_DST：一次全屏写 +
+            // 两条屏障，白白付掉。其余（例如清完要采样、不当附件的图）仍按旧写法立即清。
+            // 但通道已经开着时不能再推到"下一个通道"：通道结束时会把这次清屏延后到
+            // 下一通道，语义等于丢弃。此时已在通道外，直接清完再由 LOAD 续上。
+            if (suspended == null && (texture.usage() & GpuTexture.USAGE_RENDER_ATTACHMENT) != 0) {
+                pendingDepthClears.put(texture, value);
+                return;
+            }
+            clearDepthImmediate(texture, value);
+        } finally {
+            finishExclusiveCommand(suspended);
         }
-        clearDepthImmediate(texture, value);
     }
 
     /** 同一帧内同一张深度图第二次清屏的跳过开关（-Dlavaflow.noSkipRepeatDepthClear=true 退回）。 */
@@ -1185,26 +1240,30 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     }
 
     @Override public void clearStencilTexture(GpuTexture gpuTexture, byte value) {
-        closeDeferredPass("clearStencilTexture");
-        LavaFlowGpuTexture texture = texture(gpuTexture);
-        try (MemoryStack stack = stackPush()) {
-            int previous = texture.effectiveLayout();
-            boolean keepLayout = LavaFlowVk.clearGen() && previous == VK_IMAGE_LAYOUT_GENERAL;
-            if (!keepLayout) {
-                transitionTo(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                flushPendingBarriersOut(stack);   // 同 clearColorTexture
+        LavaFlowRenderPass suspended = beginExclusiveCommand("clearStencilTexture");
+        try {
+            LavaFlowGpuTexture texture = texture(gpuTexture);
+            try (MemoryStack stack = stackPush()) {
+                int previous = texture.effectiveLayout();
+                boolean keepLayout = LavaFlowVk.clearGen() && previous == VK_IMAGE_LAYOUT_GENERAL;
+                if (!keepLayout) {
+                    transitionTo(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    flushPendingBarriersOut(stack);   // 同 clearColorTexture
+                }
+                // 只清 stencil 面（aspect = STENCIL），depth 字段此时被驱动忽略；官方 Vulkan 后端也是
+                // 只填 stencil、只声明 STENCIL aspect。
+                VkClearDepthStencilValue clear = VkClearDepthStencilValue.calloc(stack).depth(0f).stencil(value & 0xFF);
+                VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_STENCIL_BIT)
+                        .baseMipLevel(0).levelCount(texture.getMipLevels()).baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
+                vkCmdClearDepthStencilImage(commandBuffer, texture.handle(),
+                        keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
+                if (!keepLayout) {
+                    restoreAfterClear(texture, previous);
+                    flushPendingBarriersOut(stack);
+                }
             }
-            // 只清 stencil 面（aspect = STENCIL），depth 字段此时被驱动忽略；官方 Vulkan 后端也是
-            // 只填 stencil、只声明 STENCIL aspect。
-            VkClearDepthStencilValue clear = VkClearDepthStencilValue.calloc(stack).depth(0f).stencil(value & 0xFF);
-            VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack).aspectMask(VK_IMAGE_ASPECT_STENCIL_BIT)
-                    .baseMipLevel(0).levelCount(texture.getMipLevels()).baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
-            vkCmdClearDepthStencilImage(commandBuffer, texture.handle(),
-                    keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
-            if (!keepLayout) {
-                restoreAfterClear(texture, previous);
-                flushPendingBarriersOut(stack);
-            }
+        } finally {
+            finishExclusiveCommand(suspended);
         }
     }
 
@@ -1223,6 +1282,16 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         if (size == 0) return;
         totalBufferWritesRecorded++;
         if (size > destination.length()) throw new IllegalArgumentException("Destination buffer slice is too small");
+        if (LavaFlowLog.TRACE_INDIRECT && destination.buffer() instanceof LavaFlowGpuBuffer traced
+                && (traced.usage() & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0) {
+            System.err.println("[lavaflow:indirect-write] buf=" + Long.toHexString(traced.handle())
+                    + " off=" + destination.offset() + " len=" + size
+                    + " sliceLen=" + destination.length() + " size=" + traced.size()
+                    + " hostVisible=" + traced.hostVisible() + " hostAuthoritative=" + traced.hostAuthoritative()
+                    + " mapped=" + Long.toHexString(traced.mappedPhysicalBase)
+                    + " renderPassOpen=" + renderPassOpen + " passBegun=" + passBegun);
+            System.err.flush();
+        }
         if (FORCE_INDIRECT_EXPAND && destination.buffer() instanceof LavaFlowGpuBuffer params
                 && (params.usage() & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
                 && params.writeMappedIfAvailable(destination.offset(), source)) {
@@ -1282,7 +1351,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         // 挂起的通道还没录 vkCmdEndRenderPass，vkCmdCopyBuffer 不许出现在渲染通道内（见上面
         // closeDeferredPass 的注释：验证层会报，真机表现为 VK_ERROR_DEVICE_LOST）。97e1c1f
         // 去掉这一句会把拷贝落进还开着的通道；合并救不回来可以再查挂起原因，非法录制不能留。
-        closeDeferredPass("copyToBuffer");
+        LavaFlowRenderPass suspended = beginExclusiveCommand("copyToBuffer");
+        try {
         if (source.length() > destination.length()) throw new IllegalArgumentException("Destination buffer slice is too small");
         noteBufferTouched(buffer(source).handle());
         noteBufferTouched(buffer(destination).handle());
@@ -1348,6 +1418,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 noteBufferWritten(destination);
             }
         }
+        } finally {
+            finishExclusiveCommand(suspended);
+        }
     }
     @Override public void writeToTexture(GpuTexture target, ByteBuffer source, int mip, int layer, int x, int y, int width, int height) {
         // 复用 transient 的映射 staging，而不是为每次上传单独建一个 buffer。资源重载和进世界时贴图
@@ -1359,7 +1432,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         copyBufferToTexture(staging, 0, 0, width, height, target, x, y, width, height, mip, layer);
     }
     @Override public void copyBufferToTexture(GpuBufferSlice source, int rowOffset, int imageOffset, int rowLength, int imageHeight, GpuTexture target, int x, int y, int width, int height, int mip, int layer) {
-        closeDeferredPass("copyBufferToTexture");
+        LavaFlowRenderPass suspended = beginExclusiveCommand("copyBufferToTexture");
+        try {
         flushBufferWriteBarrier();
         LavaFlowGpuTexture texture = texture(target);
         int dstLayout = LavaFlowVk.copyDstLayout();
@@ -1379,12 +1453,16 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             int sampled = LavaFlowVk.sampledLayout();
             if (dstLayout != sampled) transitionTo(texture, sampled);
         }
+        } finally {
+            finishExclusiveCommand(suspended);
+        }
     }
     // 26.4 dropped both the Runnable callback and the whole-texture overload from CommandEncoderBackend:
     // a readback that needs to be waited on now goes through GpuFence (createFence), so there is nothing
     // left for the backend to notify. Only the rectangle form is still abstract.
     @Override public void copyTextureToBuffer(GpuTexture source, GpuBuffer target, long offset, int mip, int x, int y, int width, int height) {
-        closeDeferredPass("copyTextureToBuffer");
+        LavaFlowRenderPass suspended = beginExclusiveCommand("copyTextureToBuffer");
+        try {
         flushBufferWriteBarrier();
         LavaFlowGpuTexture texture = texture(source);
         boolean keepLayout = LavaFlowVk.clearGen() && texture.effectiveLayout() == VK_IMAGE_LAYOUT_GENERAL;
@@ -1401,9 +1479,13 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     ((LavaFlowGpuBuffer)target).handle(), copy);
         }
         if (!keepLayout) restoreSampledLayout(texture);
+        } finally {
+            finishExclusiveCommand(suspended);
+        }
     }
     @Override public void copyTextureToTexture(GpuTexture source, GpuTexture target, int mip, int targetX, int targetY, int sourceX, int sourceY, int width, int height) {
-        closeDeferredPass("copyTextureToTexture");
+        LavaFlowRenderPass suspended = beginExclusiveCommand("copyTextureToTexture");
+        try {
         flushBufferWriteBarrier();
         LavaFlowGpuTexture src = texture(source), dst = texture(target);
         transitionTo(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); transitionTo(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1418,6 +1500,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         }
         restoreSampledLayout(src);
         restoreSampledLayout(dst);
+        } finally {
+            finishExclusiveCommand(suspended);
+        }
     }
     @Override public GpuFence createFence() { return new LavaFlowFence(this, recordingSerial); }
 
@@ -1440,15 +1525,19 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         return serial <= completedSerial;
     }
     @Override public void writeTimestamp(GpuQueryPool pool, int index) {
-        closeDeferredPass("writeTimestamp");
-        // Reset the query slot in the same command buffer before writing the timestamp.
-        // Without this, the slot keeps its previous GPU tick across frames; on TBDR drivers
-        // (Mali) that can be a smaller value than the next write after counter wrap-around,
-        // producing a negative end - start delta and a negative GPU frequency on F3.
-        // The two commands are recorded back-to-back, so the GPU executes reset before write.
-        long handle = ((LavaFlowQueryPool)pool).handle();
-        vkCmdResetQueryPool(commandBuffer, handle, index, 1);
-        vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, handle, index);
+        LavaFlowRenderPass suspended = beginExclusiveCommand("writeTimestamp");
+        try {
+            // Reset the query slot in the same command buffer before writing the timestamp.
+            // Without this, the slot keeps its previous GPU tick across frames; on TBDR drivers
+            // (Mali) that can be a smaller value than the next write after counter wrap-around,
+            // producing a negative end - start delta and a negative GPU frequency on F3.
+            // The two commands are recorded back-to-back, so the GPU executes reset before write.
+            long handle = ((LavaFlowQueryPool)pool).handle();
+            vkCmdResetQueryPool(commandBuffer, handle, index, 1);
+            vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, handle, index);
+        } finally {
+            finishExclusiveCommand(suspended);
+        }
     }
 
     /**

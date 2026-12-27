@@ -1283,6 +1283,10 @@ final class LavaFlowRenderPass implements RenderPassBackend {
      * <p>管线、顶点/索引绑定、描述符、动态状态都是命令缓冲状态，跨通道边界保持，不需要重绑。
      */
     private void splitPassForBufferBarrier() {
+        LavaFlowFrameStats.passSplit();
+        if (SPLIT_REPORTED.add("buffer:" + passLabel())) {
+            LavaFlowLog.info("split", "[split] buffer barrier: pass=\"" + passLabel() + "\"");
+        }
         if (context.dynamicRendering()) cmdEndRendering(encoder.commandBuffer());
         else vkCmdEndRenderPass(encoder.commandBuffer());
         encoder.markRenderPassClosed();
@@ -1301,10 +1305,140 @@ final class LavaFlowRenderPass implements RenderPassBackend {
 
     /** Ends the pass, flushes the buffer-write barrier outside it, and resumes with load ops. */
 
+    /**
+     * 非绘制命令（拷贝/清屏/写时间戳等）要录进命令缓冲时，若本通道已经 begin 且还开着，
+     * 先物理结束当前 render pass 实例，把通道内还没落地的屏障在通道外发掉。调用方在命令录完后
+     * 必须调 {@link #resumeAfterExclusiveCommand()}，以 LOAD 把存过的附件续上。
+     *
+     * <p>和 splitForSampledTransitions / splitPassForBufferBarrier 同形，区别是这里不挑时机，
+     * 由编码器的通道外命令入口触发，且命令本身在不在通道内由编码器在两次调用之间负责。
+     */
+    void suspendForExclusiveCommand(String op) {
+        if (!begun || ended) return;
+        if (context.dynamicRendering() && renderPass == 0) cmdEndRendering(encoder.commandBuffer());
+        else vkCmdEndRenderPass(encoder.commandBuffer());
+        encoder.markRenderPassClosed();
+        try (MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            // 通道内积压的图像转换与缓冲写屏障都要在命令之前落地：此刻 renderPassOpen 已为 false，
+            // 记到/搬到通道外那一侧，用通道外合法的阶段发出去。不能把 pendingBufferWriteBarriersIn
+            // 留在账上：续开后再遇到下一笔绘制会误以为还在通道里记了写屏障，平白再拆一次通道，
+            // 或者把通道内非法屏障带进新通道。
+            encoder.flushPendingBarriersInAtEnd(stack);
+            encoder.moveInPassBufferWriteBarriersOut();
+            encoder.flushBufferWriteBarrier();
+            encoder.flushPendingBarriersOut(stack);
+        }
+        int subpasses = descriptor.layout().subpasses().size();
+        if ((subpasses > 1 || activeSubpass > 0) && MULTISUBPASS_EXCLUSIVE_REPORTED.compareAndSet(false, true)) {
+            System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                    LavaFlowLog.t("[split] 多子通道通道被通道外命令拆开，DONT_STORE 附件内容与子通道中间状态可能丢失: ",
+                            "[split] multi-subpass pass split for an external command; DONT_STORE contents and intermediate subpass state may be lost: ")
+                            + "pass=\"" + passLabel() + "\" op=" + op
+                            + " subpass=" + activeSubpass + "/" + subpasses);
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean MULTISUBPASS_EXCLUSIVE_REPORTED =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * {@link #suspendForExclusiveCommand(String)} 的配对：把附件转回附件布局，在通道外发完
+     * 队列里的屏障，然后以 resume 语义（只对 STORE 的附件 LOAD）重开通道。多子通道时重开从
+     * 子通道 0 开始，这里补发 {@code activeSubpass} 次 vkCmdNextSubpass 回到原来的子通道号。
+     */
+    void resumeAfterExclusiveCommand() {
+        int subpass = activeSubpass;
+        boolean dynamic = context.dynamicRendering() && renderPass == 0;
+        try (MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            prepareAttachmentsForResume();
+            // 通道外命令可能写了缓冲（拷贝/清屏后的写）：先把账落到通道外并立刻发出屏障，
+            // 不能让它在续开后落到通道内那一侧。
+            encoder.flushBufferWriteBarrier();
+            encoder.flushPendingBarriersOut(stack);
+            if (dynamic) {
+                beginDynamic(stack, true);
+            } else {
+                beginLegacy(stack, true);
+                // 多子通道时重开从子通道 0 开始，补发 activeSubpass 次回到原来的子通道号。
+                for (int i = 0; i < subpass; i++) {
+                    vkCmdNextSubpass(encoder.commandBuffer(), VK_SUBPASS_CONTENTS_INLINE);
+                }
+            }
+        }
+        encoder.markRenderPassOpen();
+    }
+
+    /**
+     * 通道外命令可能把本通道的附件转去了别的布局（例如清屏借 TRANSFER_DST、拷贝写进别处），
+     * 续画前必须转回 render pass 声明的附件布局，否则 vkCmdBeginRenderPass 的 initialLayout
+     * 与实际布局不一致，Mali 上表现为随机花屏/漏画。判据与 ensureBegun 一致。
+     */
+    private void prepareAttachmentsForResume() {
+        if (layoutViews != null) {
+            for (int i = 0; i < layoutViews.length; i++) {
+                if (i == depthLayoutIndex) continue;
+                LavaFlowGpuTexture texture = viewOfLayoutIndex(i);
+                int want = (layoutUsesGeneral(i) || LavaFlowVk.attachmentGeneral())
+                        ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                if (texture != null && !texture.isClosed() && texture.effectiveLayout() != want) {
+                    encoder.transitionTo(texture, want);
+                }
+            }
+        } else {
+            for (int i = 0; i < colorViews.length; i++) {
+                LavaFlowGpuTextureView view = colorViews[i];
+                if (view == null) continue;
+                if (context.dynamicRendering() && i == 0) continue;
+                int want = LavaFlowVk.colorAttachmentLayout();
+                if (!view.texture().isClosed() && view.texture().effectiveLayout() != want) {
+                    encoder.transitionTo(view.texture(), want);
+                }
+            }
+        }
+        if (depthView != null && !depthView.texture().isClosed()) {
+            int want = LavaFlowVk.depthAttachmentLayout();
+            if (depthView.texture().effectiveLayout() != want) {
+                encoder.transitionTo(depthView.texture(), want);
+            }
+        }
+    }
+
     /** 每帧都在拆通道时，这里只打印一次"是谁拆的"，省得靠猜。 */
     private static final java.util.concurrent.atomic.AtomicBoolean MULTISUBPASS_SPLIT_REPORTED =
             new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.Set<String> SPLIT_REPORTED = new java.util.HashSet<>();
+
+    /**
+     * 间接参数 slice 是否真的装得下 count 条命令。越界读取在 Mali 上可能直接让 GPU 掉设备；
+     * 这里夹到实际装得下的条数并报一次，绝不把越界范围交给 vkCmdDrawIndirect。判据用底层缓冲的
+     * 真实大小和 slice 长度两者取小。
+     */
+    private static final java.util.Set<String> INDIRECT_RANGE_REPORTED = new java.util.HashSet<>();
+
+    private int sanitizeIndirectRange(String op, LavaFlowGpuBuffer parameters, GpuBufferSlice slice,
+                                      int count, int stride) {
+        if (count <= 0) return 0;
+        long offset = slice.offset();
+        long needed = (long) count * stride;
+        long bufferSize = parameters.size();
+        long sliceLength = slice.length();
+        boolean outOfRange = offset < 0 || offset > bufferSize
+                || needed > bufferSize - offset || needed > sliceLength;
+        if (!outOfRange) return count;
+        long available = offset >= 0 && offset <= bufferSize ? bufferSize - offset : 0;
+        long usable = Math.min(available, Math.max(0, sliceLength));
+        int clamped = (int) Math.max(0, Math.min(Integer.MAX_VALUE, usable / stride));
+        String key = op + ":" + Long.toHexString(parameters.handle()) + ":" + offset + ":" + count;
+        if (INDIRECT_RANGE_REPORTED.size() < 32 && INDIRECT_RANGE_REPORTED.add(key)) {
+            System.err.println("[lavaflow:indirect-range] " + op + " slice out of range: pass=\""
+                    + passLabel() + "\" buf=" + Long.toHexString(parameters.handle())
+                    + " bufferSize=" + bufferSize + " offset=" + offset + " sliceLength=" + sliceLength
+                    + " count=" + count + " stride=" + stride + " needed=" + needed
+                    + " clamped=" + clamped);
+            System.err.flush();
+        }
+        return clamped;
+    }
 
     private boolean isColorAttachment(LavaFlowGpuTexture t) {
         for (LavaFlowGpuTextureView v : colorViews) {
@@ -1956,6 +2090,18 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         if (DEBUG_DRAWS) logIndirectDraw(buffer, count);
         LavaFlowGpuBuffer parameters = (LavaFlowGpuBuffer) buffer.buffer();
         encoder.noteBufferTouched(parameters.handle());
+        if (LavaFlowLog.TRACE_INDIRECT) {
+            System.err.println("[lavaflow:indirect-draw] drawIndexedIndirect pass=\"" + passLabel()
+                    + "\" buf=" + Long.toHexString(parameters.handle()) + " size=" + parameters.size()
+                    + " off=" + buffer.offset() + " sliceLen=" + buffer.length() + " count=" + count
+                    + " hostVisible=" + parameters.hostVisible()
+                    + " hostAuthoritative=" + parameters.hostAuthoritative()
+                    + " mapped=" + Long.toHexString(parameters.mappedPhysicalBase));
+            System.err.flush();
+        }
+        count = sanitizeIndirectRange("drawIndexedIndirect", parameters, buffer, count,
+                VkDrawIndexedIndirectCommand.SIZEOF);
+        if (count <= 0) return;
         if (count <= 1 || context.multiDrawIndirect()) {
             // drawCount 的上限是 limits.maxDrawIndirectCount，multiDrawIndirect 只说明它可以大于 1。
             // 参数主机可读时顺手核对本批顶点数，供 per-pass 几何统计与预算拆通道；不可读就只能记条数。
@@ -2090,6 +2236,15 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         noteDrawKind("drawIndirect");
         LavaFlowGpuBuffer parameters = (LavaFlowGpuBuffer) buffer.buffer();
         encoder.noteBufferTouched(parameters.handle());
+        if (LavaFlowLog.TRACE_INDIRECT) {
+            System.err.println("[lavaflow:indirect-draw] drawIndirect pass=\"" + passLabel()
+                    + "\" buf=" + Long.toHexString(parameters.handle()) + " size=" + parameters.size()
+                    + " off=" + buffer.offset() + " sliceLen=" + buffer.length() + " count=" + count);
+            System.err.flush();
+        }
+        count = sanitizeIndirectRange("drawIndirect", parameters, buffer, count,
+                VkDrawIndirectCommand.SIZEOF);
+        if (count <= 0) return;
         if (count <= 1 || context.multiDrawIndirect()) {
             // 非索引版同样受 maxDrawIndirectCount 限制。
             long vertices = readIndirectVertices(parameters, buffer.offset(), count, false);

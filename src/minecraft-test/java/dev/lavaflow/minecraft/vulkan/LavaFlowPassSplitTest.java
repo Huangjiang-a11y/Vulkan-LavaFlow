@@ -1,6 +1,7 @@
 package dev.lavaflow.minecraft.vulkan;
 
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
@@ -21,6 +22,7 @@ import com.mojang.renderpearl.util.TextureViewAndSampler;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -546,6 +548,149 @@ class LavaFlowPassSplitTest {
             if (depthView != null) depthView.close();
             if (sampledA != null) sampledA.close();
             if (sampledB != null) sampledB.close();
+            if (color != null) color.close();
+            if (depth != null) depth.close();
+            if (device != null) {
+                device.completePending();
+                device.close();
+            }
+            restore(saved);
+            SDL_Quit();
+        }
+    }
+
+    /**
+     * begun 通道里调通道外命令（writeToBuffer -> vkCmdCopyBuffer、clearColorTexture ->
+     * vkCmdClearColorImage）必须先结束通道、把命令录在通道外，再以 LOAD 续上：
+     *   - 正面对照：每次调用各拆一次（passBeginCommands 每笔 +1），绘制继续，验证层无非法命令/布局告警；
+     *   - 负面对照：同样的两笔绘制不给中间塞命令时不拆、只 begin 一次，证明上面不是恒拆。
+     */
+    @Test
+    void legacyNonDrawCommandsInBegunPassEndAndResumeThePass() throws Exception {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assertTrue(LavaFlowFrameStats.enabled(),
+                "计数由 -Dlavaflow.frameStats=true 门控，关着时恒为 0，这条断言会空过");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.forceLegacyRenderPass", "true",
+                "lavaflow.validation", "true"));
+        LavaFlowDevice device = null;
+        LavaFlowGpuTexture color = null;
+        LavaFlowGpuTexture depth = null;
+        LavaFlowGpuTexture clearTarget = null;
+        LavaFlowGpuBuffer upload = null;
+        LavaFlowRenderPipeline pipeline = null;
+        GpuTextureView colorView = null;
+        GpuTextureView depthView = null;
+        GpuTextureView clearTargetView = null;
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+            device = new LavaFlowDevice();
+            LavaFlowVulkanContext context = device.context();
+            assertTrue(!context.dynamicRendering(),
+                    "forceLegacyRenderPass 没生效：这条用例必须覆盖真机 legacy 路径");
+            assumeTrue(context.validationEnabled(),
+                    "lavaflow.validation 请求了但验证层没装上，断言没有意义");
+            LavaFlowCommandEncoder encoder = (LavaFlowCommandEncoder) device.createCommandEncoder();
+            color = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "exclusive command color",
+                    GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            depth = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "exclusive command depth",
+                    GpuFormat.D32_FLOAT, SIZE, SIZE, 1, 1);
+            clearTarget = new LavaFlowGpuTexture(device,
+                    GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST,
+                    "exclusive command clear target", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            clearTargetView = device.createTextureView(clearTarget, 0, 1);
+            upload = new LavaFlowGpuBuffer(device,
+                    GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST, 64);
+            pipeline = (LavaFlowRenderPipeline) device.compilePipeline(plainCreateInfo()).finishCompile();
+            colorView = device.createTextureView(color, 0, 1);
+            depthView = device.createTextureView(depth, 0, 1);
+            RenderPassLayout passLayout = RenderPassLayout.simple("lavaflow test",
+                    GpuFormat.RGBA8_UNORM, 1, GpuFormat.D32_FLOAT);
+            RenderPass.RenderArea area = new RenderPass.RenderArea(0, 0, SIZE, SIZE);
+
+            long splitsBefore = LavaFlowFrameStats.passSplitsTotal();
+            long invalidBefore = encoder.invalidInPassBarriersRecorded();
+            long beginsBefore = encoder.passBeginCommands();
+
+            RenderPassDescriptor.Builder builder = RenderPassDescriptor.builder(
+                    () -> "exclusive command positive", passLayout);
+            builder.withAttachment(colorView, new Vector4f(0, 0, 0, 1));
+            builder.withAttachment(depthView, 1.0f);
+            RenderPassBackend pass = encoder.createRenderPass(builder.build(area));
+            pass.setPipeline(pipeline);
+            pass.draw(3, 1, 0, 0);
+            assertEquals(1, encoder.passBeginCommands() - beginsBefore,
+                    "第一笔绘制首次 begin");
+            assertEquals(0, LavaFlowFrameStats.passSplitsTotal() - splitsBefore,
+                    "尚未调通道外命令，不应拆通道");
+
+            // 通道已 begin：writeToBuffer -> copyToBuffer 必须被挪到通道外
+            ByteBuffer source = ByteBuffer.allocateDirect(32);
+            for (int i = 0; i < 32; i++) source.put((byte) (i + 1));
+            source.flip();
+            encoder.writeToBuffer(upload.slice(0, 32), source);
+            assertEquals(1, LavaFlowFrameStats.passSplitsTotal() - splitsBefore,
+                    "begun 通道里的 writeToBuffer 必须拆一次通道");
+            assertEquals(2, encoder.passBeginCommands() - beginsBefore,
+                    "拆开后必须以 LOAD 重开通道（第二次 begin）");
+            assertEquals(0, encoder.invalidInPassBarriersRecorded() - invalidBefore,
+                    "通道外命令前后不得出现非法通道内屏障");
+
+            // 同通道再调 clearColorTexture：同样必须通道外执行，再续上
+            encoder.clearColorTexture(clearTarget, new Vector4f(1f, 0f, 0f, 1f));
+            assertEquals(2, LavaFlowFrameStats.passSplitsTotal() - splitsBefore,
+                    "begun 通道里的 clearColorTexture 也必须再拆一次");
+            assertEquals(3, encoder.passBeginCommands() - beginsBefore,
+                    "清屏完成后必须再次以 LOAD 重开通道（第三次 begin）");
+            assertEquals(LavaFlowVk.sampledLayout(), clearTarget.effectiveLayout(),
+                    "清屏后目标纹理应恢复到采样布局");
+
+            // 续上的通道仍可继续绘制，且通道对象只结束一次
+            pass.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+            assertEquals(3, encoder.passBeginCommands() - beginsBefore,
+                    "逻辑通道结束时不应再多 begin 一次（拆通道次数与物理 begin 次数对账）");
+
+            // 负面对照：同样的两笔绘制，中间没有通道外命令，不应拆通道
+            long controlSplitsBefore = LavaFlowFrameStats.passSplitsTotal();
+            long controlBeginsBefore = encoder.passBeginCommands();
+            RenderPassDescriptor.Builder controlBuilder = RenderPassDescriptor.builder(
+                    () -> "exclusive command negative", passLayout);
+            controlBuilder.withAttachment(colorView, new Vector4f(0, 0, 0, 1));
+            controlBuilder.withAttachment(depthView, 1.0f);
+            RenderPassBackend control = encoder.createRenderPass(controlBuilder.build(area));
+            control.setPipeline(pipeline);
+            control.draw(3, 1, 0, 0);
+            control.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+            assertEquals(0, LavaFlowFrameStats.passSplitsTotal() - controlSplitsBefore,
+                    "负面对照：没有通道外命令时两笔绘制不应拆通道");
+            assertEquals(1, encoder.passBeginCommands() - controlBeginsBefore,
+                    "负面对照：整个通道只 begin 一次");
+
+            device.completePending();
+            clearTargetView.close(); clearTargetView = null;
+            pipeline.close(); pipeline = null;
+            upload.close(); upload = null;
+            depthView.close(); depthView = null;
+            colorView.close(); colorView = null;
+            clearTarget.close(); clearTarget = null;
+            depth.close(); depth = null;
+            color.close(); color = null;
+            device.completePending();
+            device.close(); device = null;
+
+            assertTrue(context.validationMessages().isEmpty(),
+                    () -> "begun 通道内通道外命令的拆通道/续画路径产生了验证层告警： "
+                            + context.validationMessages());
+        } finally {
+            if (pipeline != null) pipeline.close();
+            if (upload != null) upload.close();
+            if (clearTargetView != null) clearTargetView.close();
+            if (colorView != null) colorView.close();
+            if (depthView != null) depthView.close();
+            if (clearTarget != null) clearTarget.close();
             if (color != null) color.close();
             if (depth != null) depth.close();
             if (device != null) {
