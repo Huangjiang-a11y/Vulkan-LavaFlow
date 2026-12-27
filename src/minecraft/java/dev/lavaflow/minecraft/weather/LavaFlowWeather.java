@@ -12,15 +12,14 @@ import java.util.Collection;
  * <p>默认关闭，{@code -Dlavaflow.fastWeather=true} 手动开启；其他模组的 mixin 配置也声明了
  * {@code WeatherEffectRenderer} 时放弃注入，避免两边抢同一个方法。
  *
- * <p>开启后除了 CPU 侧顶点直写，还会按固定世界坐标抽样保留 {@code -Dlavaflow.fastWeatherKeep}
- * 百分比的雨/雪柱（默认 75），减少半透明混合的 GPU 填充量；设为 100 则不改观感、只省 CPU。
+ * <p>开启后除了 CPU 侧顶点直写，还会按固定世界坐标抽样保留 {@link #KEEP_PERCENT} 百分比的
+ * 雨/雪柱，减少半透明混合的 GPU 填充量。这个比例固定为 80，不读系统属性。
  */
 public final class LavaFlowWeather {
     /** 手动开启开关：{@code -Dlavaflow.fastWeather=true}（缺省关闭）。 */
     public static final String ENABLE_PROPERTY = "lavaflow.fastWeather";
-    /** 保留雨/雪柱的百分比 {@code 0..100}，缺省 75；100 表示不抽稀、观感与原来一致。 */
-    public static final String KEEP_PROPERTY = "lavaflow.fastWeatherKeep";
-    public static final int DEFAULT_KEEP_PERCENT = 75;
+    /** 保留雨/雪柱的百分比，固定 80。 */
+    public static final int KEEP_PERCENT = 80;
 
     /** 本模组注入的类；其他 mixin 配置也盯着它时由插件放弃注入，交给对方。 */
     private static final String[] MIXIN_TARGETS = {
@@ -41,25 +40,6 @@ public final class LavaFlowWeather {
 
     public static boolean propertyEnabled() {
         return parseEnabled(System.getProperty(ENABLE_PROPERTY));
-    }
-
-    /** 解析保留百分比：缺省 75，非法值回退缺省，越界夹到 0..100。 */
-    public static int parseKeepPercent(String raw) {
-        if (raw == null) return DEFAULT_KEEP_PERCENT;
-        String value = raw.trim();
-        if (value.isEmpty()) return DEFAULT_KEEP_PERCENT;
-        try {
-            int percent = Integer.parseInt(value);
-            if (percent < 0) return 0;
-            if (percent > 100) return 100;
-            return percent;
-        } catch (NumberFormatException ignored) {
-            return DEFAULT_KEEP_PERCENT;
-        }
-    }
-
-    public static int keepPercent() {
-        return parseKeepPercent(System.getProperty(KEEP_PROPERTY));
     }
 
     /**

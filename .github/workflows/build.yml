@@ -221,7 +221,7 @@ jobs:
           }
           check_weather_report LavaFlowWeatherTest \
             switchDefaultsToOffAndAcceptsExplicitOnSpellings \
-            keepPercentParsingAndClamping \
+            keepPercentIsFixedAtEighty \
             keepColumnBoundariesAndUniformSampling \
             conflictDetectsOtherModsTargetingWeatherRenderer
           check_weather_report LavaFlowWeatherMixinPluginTest \

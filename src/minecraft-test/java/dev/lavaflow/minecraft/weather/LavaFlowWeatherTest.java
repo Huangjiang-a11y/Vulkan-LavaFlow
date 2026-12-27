@@ -26,17 +26,16 @@ class LavaFlowWeatherTest {
     }
 
     @Test
-    void keepPercentParsingAndClamping() {
-        assertEquals(75, LavaFlowWeather.parseKeepPercent(null));
-        assertEquals(75, LavaFlowWeather.parseKeepPercent(""));
-        assertEquals(75, LavaFlowWeather.parseKeepPercent("abc"));
-        assertEquals(75, LavaFlowWeather.parseKeepPercent("  "));
-        assertEquals(0, LavaFlowWeather.parseKeepPercent("0"));
-        assertEquals(0, LavaFlowWeather.parseKeepPercent("-5"));
-        assertEquals(50, LavaFlowWeather.parseKeepPercent("50"));
-        assertEquals(100, LavaFlowWeather.parseKeepPercent("100"));
-        assertEquals(100, LavaFlowWeather.parseKeepPercent("101"));
-        assertEquals(60, LavaFlowWeather.parseKeepPercent(" 60 "));
+    void keepPercentIsFixedAtEighty() {
+        assertEquals(80, LavaFlowWeather.KEEP_PERCENT);
+        String old = System.getProperty("lavaflow.fastWeatherKeep");
+        try {
+            System.setProperty("lavaflow.fastWeatherKeep", "10");
+            assertEquals(80, LavaFlowWeather.KEEP_PERCENT, "保留比例固定 80，不读取该参数");
+        } finally {
+            if (old == null) System.clearProperty("lavaflow.fastWeatherKeep");
+            else System.setProperty("lavaflow.fastWeatherKeep", old);
+        }
     }
 
     @Test
@@ -47,21 +46,21 @@ class LavaFlowWeatherTest {
         assertFalse(LavaFlowWeather.keepColumn(123, -456, 0));
 
         int kept50 = 0;
-        int kept75 = 0;
+        int kept80 = 0;
         int total = 0;
         for (int z = -10; z <= 10; z++) {
             for (int x = -10; x <= 10; x++) {
                 boolean first = LavaFlowWeather.keepColumn(x, z, 50);
                 assertEquals(first, LavaFlowWeather.keepColumn(x, z, 50), "抽样必须对同一坐标稳定");
                 if (first) kept50++;
-                if (LavaFlowWeather.keepColumn(x, z, 75)) kept75++;
+                if (LavaFlowWeather.keepColumn(x, z, LavaFlowWeather.KEEP_PERCENT)) kept80++;
                 total++;
             }
         }
         assertEquals(441, total);
         assertTrue(kept50 > 100 && kept50 < 341, "50% 抽样既不能全留也不能全删，实际=" + kept50);
-        assertTrue(kept75 > 250 && kept75 < 410, "75% 抽样应接近四分之三，实际=" + kept75);
-        assertTrue(kept75 > kept50, "保留比例越高留下的柱必须越多");
+        assertTrue(kept80 > 300 && kept80 < 400, "80% 抽样应接近五分之四，实际=" + kept80);
+        assertTrue(kept80 > kept50, "保留比例越高留下的柱必须越多");
     }
 
     @Test

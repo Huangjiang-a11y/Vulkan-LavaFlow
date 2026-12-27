@@ -36,7 +36,7 @@ public final class LavaFlowWeatherMixinPlugin implements IMixinConfigPlugin {
             LavaFlowWeather.setStatus("关（-Dlavaflow.disable=true）");
         } else {
             enabled = true;
-            LavaFlowWeather.setStatus("开（保留雨柱 " + LavaFlowWeather.keepPercent() + "%）");
+            LavaFlowWeather.setStatus("开（保留雨柱 " + LavaFlowWeather.KEEP_PERCENT + "%）");
         }
     }
 

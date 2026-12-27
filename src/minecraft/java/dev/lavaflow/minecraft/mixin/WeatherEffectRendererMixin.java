@@ -28,10 +28,10 @@ import java.nio.ByteBuffer;
  * {@code ByteBufferBuilder}、{@code BufferBuilder}、{@code MeshData} 并逐顶点走虚接口。
  * 顶点公式与顺序保持原版一致；布局识别不了时直接不取消，让原版实现照常运行。
  *
- * <p>同时按 {@code -Dlavaflow.fastWeatherKeep}（默认 75%）从 state 的雨/雪柱列表里抽样删掉
- * 一部分柱，画出来的柱少了，GPU 半透明混合的填充量也随之下降；删掉的柱从列表里移除，
+ * <p>同时按固定比例 {@link LavaFlowWeather#KEEP_PERCENT}（80%）从 state 的雨/雪柱列表里抽样
+ * 删掉一部分柱，画出来的柱少了，GPU 半透明混合的填充量也随之下降；删掉的柱从列表里移除，
  * 所以后续 {@code render} 按 {@code rainColumns.size() / snowColumns.size()} 传的绘制范围
- * 与我们写进缓冲的顶点段一一对应。设 100 则完全不删柱。
+ * 与我们写进缓冲的顶点段一一对应。
  */
 @Mixin(WeatherEffectRenderer.class)
 abstract class WeatherEffectRendererMixin {
@@ -52,13 +52,11 @@ abstract class WeatherEffectRendererMixin {
     @Inject(method = "prepare", at = @At("HEAD"), cancellable = true)
     private void lavaflow$fastPrepare(Vec3 cameraPos, WeatherRenderState state, CallbackInfo ci) {
         if (!LavaFlowWeatherWriter.SUPPORTED) return;
-        int keepPercent = LavaFlowWeather.keepPercent();
-        if (keepPercent < 100) {
-            state.rainColumns.removeIf(
-                    column -> !LavaFlowWeather.keepColumn(column.x(), column.z(), keepPercent));
-            state.snowColumns.removeIf(
-                    column -> !LavaFlowWeather.keepColumn(column.x(), column.z(), keepPercent));
-        }
+        int keepPercent = LavaFlowWeather.KEEP_PERCENT;
+        state.rainColumns.removeIf(
+                column -> !LavaFlowWeather.keepColumn(column.x(), column.z(), keepPercent));
+        state.snowColumns.removeIf(
+                column -> !LavaFlowWeather.keepColumn(column.x(), column.z(), keepPercent));
         int columns = state.rainColumns.size() + state.snowColumns.size();
         if (columns == 0) {
             ci.cancel();
