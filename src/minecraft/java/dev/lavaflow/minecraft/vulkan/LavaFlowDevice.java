@@ -130,31 +130,28 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         DeviceLimits blazeLimits = new DeviceLimits(maxAnisotropy, (int)limits.minUniformBufferOffsetAlignment(),
                 maxTex, maxMemoryAllocationSize, maxInterleavedDraws,
                 maxIndirectDraws, (int)limits.maxTexelBufferElements());
-        // The multi-draw capabilities describe what LavaFlow's render pass accepts, not what the Vulkan
-        // device exposes natively. Each is emulated with a loop of core Vulkan commands when the device
-        // lacks the corresponding feature, so the Blaze3D-level capability holds on every supported
-        // device. Advertising multiDrawDirectInterleaved matters for throughput: it lets callers pack
-        // draws into a plain CPU array instead of an indirect-parameter buffer, which on tile-based GPUs
-        // is host-visible memory the GPU has to read back once per draw.
+        // 多绘制直接路径（CPU 记录数组）是后端自己循环 vkCmdDrawIndexed 模拟的 API，属于
+        // LavaFlow 承诺提供的后端能力，不是硬件特性；报 true 让调用方走更省参数缓冲的 CPU 数组路。
         boolean multiDrawDirectInterleaved = !Boolean.getBoolean("lavaflow.forceNoMultiDrawDirect");
         // 26.4-snapshot-5 prepended dxgiSurface to DeviceFeatures; the remaining eight keep their
         // 26.3 meaning and values. dxgiSurface reports whether a D3D12 swapchain can be presented,
         // and LavaFlow only ever presents a plain Vulkan swapchain, so it stays false.
         // wireframeFillMode reports the Vulkan fillModeNonSolid capability, which
         // is what actually gates PolygonMode.LINE pipelines in LavaFlowRenderPipeline.
-        // 照实报设备的 drawIndirectFirstInstance。以前这一位写死 false，而 MC 的
-        // RenderSystem.isMultidrawIndirectAvailable() 要求它为 true 才走打包的间接地形路，
-        // 所以真机 F3 一直是 Multi-draw: Off。要退回旧行为：-Dlavaflow.forceNoNonZeroFirstInstance=true。
+        // 照实报设备的 drawIndirect / drawIndirectFirstInstance，不把模拟能力伪装成设备特性：
+        // 硬件没开 multiDrawIndirect 就报 false，免得调用方（例如 SGVulkanite）误以为一次能提交
+        // count>1 条间接命令，把整批绘制塞进参数缓冲再等后端展开。要强制关闭仍可用
+        // -Dlavaflow.forceNoMultiDrawIndirect=true / -Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
         DeviceFeatures features = new DeviceFeatures(false, context.fillModeNonSolid(), false,
-                multiDrawDirectInterleaved, false, true, true, nonZeroFirstInstance, true);
+                multiDrawDirectInterleaved, false, context.multiDrawIndirect(), context.drawIndirect(),
+                nonZeroFirstInstance, true);
         // 诊断（只打日志）：把我们报给 Blaze3D 的那几位原样打出来，和设备真值并列看。
-        // nonZeroFirstInstance 已改为照设备真值报（见上面的声明），MC 的
-        // RenderSystem.isMultidrawIndirectAvailable() 要求它为 true 才走打包的间接地形路。
         LOGGER.log(System.Logger.Level.INFO,
-                "LavaFlow reports to Blaze3D: multiDrawIndirect={0}, nonZeroFirstInstance={1}, "
-                        + "maxDrawIndirectDrawCount={2}, multiDrawDirectInterleaved={3}, persistentMapping={4}",
-                features.multiDrawIndirect(), features.nonZeroFirstInstance(),
+                "LavaFlow reports to Blaze3D: drawIndirect={0}, multiDrawIndirect={1}, "
+                        + "nonZeroFirstInstance={2}, maxDrawIndirectDrawCount={3}, "
+                        + "multiDrawDirectInterleaved={4}, persistentMapping={5}",
+                features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
                 blazeLimits.maxDrawIndirectDrawCount(), features.multiDrawDirectInterleaved(),
                 features.persistentMapping());
         // Reported to Minecraft as HintsAndWorkarounds.writeToBufferIsSlow, which StagingBuffer.create

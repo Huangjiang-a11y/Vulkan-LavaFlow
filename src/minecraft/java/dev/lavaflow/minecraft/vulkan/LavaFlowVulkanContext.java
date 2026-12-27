@@ -100,6 +100,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     private static final int API_1_3 = (1 << 22) | (3 << 12);
     private static final int API_1_4 = (1 << 22) | (4 << 12);
     private boolean fillModeNonSolid;
+    private boolean drawIndirect;
     private boolean multiDrawIndirect;
     /** 一次 vkCmdDrawIndexedIndirect 能带的批数上限；打包时按它夹取。 */
     private int maxDrawIndirectCount = 1;
@@ -127,7 +128,8 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                                       boolean swapchain, boolean pushDescriptors, boolean dynamicRendering,
                                       boolean dynamicRenderingCore,
                                       boolean synchronization2, boolean synchronization2Core,
-                                      boolean fillModeNonSolid, boolean multiDrawIndirect,
+                                      boolean fillModeNonSolid, boolean drawIndirect,
+                                      boolean multiDrawIndirect,
                                       boolean drawIndirectFirstInstance,
                                       boolean vertexAttributeDivisor, Set<String> extensions) {}
 
@@ -470,6 +472,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                 synchronization2 = selectedCapabilities.synchronization2();
                 synchronization2Core = selectedCapabilities.synchronization2Core();
                 fillModeNonSolid = selectedCapabilities.fillModeNonSolid();
+                drawIndirect = selectedCapabilities.drawIndirect();
                 multiDrawIndirect = selectedCapabilities.multiDrawIndirect();
                 // 上限来自 VkPhysicalDeviceLimits，`properties` 在选择阶段已经落地。
                 maxDrawIndirectCount = Math.max(1, properties.limits().maxDrawIndirectCount());
@@ -846,10 +849,10 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             LOGGER.log(System.Logger.Level.INFO, "LavaFlow device extensions ({0}): {1}",
                     count.get(0), String.join(", ", new java.util.TreeSet<>(extensions)));
             LOGGER.log(System.Logger.Level.INFO,
-                    "LavaFlow device core features: multiDrawIndirect={0}, drawIndirectFirstInstance={1}, "
-                            + "fillModeNonSolid={2}, wideLines={3}, depthClamp={4}",
-                    core.multiDrawIndirect(), core.drawIndirectFirstInstance(), core.fillModeNonSolid(),
-                    core.wideLines(), core.depthClamp());
+                    "LavaFlow device core features: drawIndirect={0}, multiDrawIndirect={1}, "
+                            + "drawIndirectFirstInstance={2}, fillModeNonSolid={3}, wideLines={4}, depthClamp={5}",
+                    core.drawIndirect(), core.multiDrawIndirect(), core.drawIndirectFirstInstance(),
+                    core.fillModeNonSolid(), core.wideLines(), core.depthClamp());
             if (vulkan11 != null) {
                 LOGGER.log(System.Logger.Level.INFO,
                         "LavaFlow device Vulkan 1.1 features: shaderDrawParameters={0}, multiview={1}, "
@@ -892,7 +895,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     dynamicCore,
                     synchronization2,
                     core13,
-                    core.fillModeNonSolid(), core.multiDrawIndirect(),
+                    core.fillModeNonSolid(), core.drawIndirect(), core.multiDrawIndirect(),
                     core.drawIndirectFirstInstance(),
                     vertexAttributeDivisor,
                     Set.copyOf(extensions));
@@ -945,6 +948,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     .robustBufferAccess(supported.robustBufferAccess())
                     .samplerAnisotropy(supported.samplerAnisotropy())
                     .fillModeNonSolid(fillModeNonSolid)
+                    .drawIndirect(supported.drawIndirect())
                     .multiDrawIndirect(multiDrawIndirect);
             long featureChain = NULL;
             boolean wantDynamic = dynamicRendering && !forceLegacyRenderPass();
@@ -1182,6 +1186,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         return dynamicRendering && !forceLegacyRenderPass();
     }
     boolean fillModeNonSolid() { return fillModeNonSolid; }
+    boolean drawIndirect() { return drawIndirect; }
     boolean multiDrawIndirect() { return multiDrawIndirect; }
 
     /** 一次 indirect 绘制最多能带几批（没有这个扩展的设备只有 1）。 */
