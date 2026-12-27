@@ -473,8 +473,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     Long.BYTES, VK_QUERY_RESULT_64_BIT);
             if (result != VK_SUCCESS) return;
             // The per-pass durations are deltas from this frame's start; keep the tick so the pass readback
-            // can use it without reading the frame pool a second time.
-            slot.frameStartTicks = values.get(0);
+            // can use it without reading the frame pool a second time. 必须写到 slots[index] 而不是当前
+            // 录制槽 slot：awaitSlotCompletion 在 submit 里 prepareSlot(next) 之后才回读，
+            // 此时 slot 已经指向下一个槽，写错槽会让被回读的槽 frameStartTicks 仍为 -1。
+            slots[index].frameStartTicks = values.get(0);
             long ticks = values.get(1) - values.get(0);
             if (ticks <= 0) return;
             LavaFlowFrameStats.gpuFrameCompleted(ticks * (double) context.timestampPeriod() / 1_000_000.0);
