@@ -36,8 +36,45 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private LavaFlowTransientMemory transientMemory;
     private VkCommandBuffer commandBuffer;
     private boolean renderPassOpen;
+    /**
+     * 当前这份逻辑通道是否已经真的发出 begin（vkCmdBeginRenderPass / vkCmdBeginRendering）。
+     *
+     * <p>{@code renderPassOpen} 从 createRenderPass 起就为真，而 begin 要等到第一笔绘制
+     * （ensureBegun）才发。只按 renderPassOpen 判断"在通道里"会把 begin 之前排队的转换/屏障
+     * 记到通道内队列，等到下一次绘制才在已开始的通道里发出去——legacy 通道里 TOP_OF_PIPE /
+     * ALL_COMMANDS 既违反 07892，也晚于 vkCmdBeginRenderPass。所有通道内/外的分流都以
+     * {@code renderPassOpen && passBegun} 为准。
+     */
+    private boolean passBegun;
     /** 每次开通道 +1：清屏跳过的判断靠它知道"这中间有没有人写过深度"。 */
     private long renderPassEpoch;
+    /** 诊断用：真正发出的 begin 命令数（合并续画不计数），测试用来证明挂起合并没有被提前结束。 */
+    private int passBeginCommands;
+    /** 诊断用：pipelineBarrier 总次数、在已开始的通道内发出的次数、其中含非法阶段的次数。 */
+    private int barriersRecordedCount;
+    private int inPassBarriersCount;
+    private int invalidInPassBarriersCount;
+    private final java.util.Set<String> inPassBarrierWarnings = new java.util.HashSet<>();
+    private static final int RECENT_SUBMITS = 8;
+    private final String[] recentSubmitSummaries = new String[RECENT_SUBMITS];
+    private int recentSubmitHead;
+    private long recentSubmitCount;
+    private final StringBuilder recordingPassSummary = new StringBuilder(1024);
+    private int recordingPassCount;
+    private boolean recordingPassSummaryTruncated;
+    private long totalBarriersRecorded;
+    private long totalImageBarriersRecorded;
+    private long totalBufferBarriersRecorded;
+    private long totalMemoryBarriersRecorded;
+    private long totalCopiesRecorded;
+    private long totalBufferWritesRecorded;
+    private long barriersAtLastSubmit;
+    private long imageBarriersAtLastSubmit;
+    private long bufferBarriersAtLastSubmit;
+    private long memoryBarriersAtLastSubmit;
+    private long copiesAtLastSubmit;
+    private long bufferWritesAtLastSubmit;
+    private long passBeginsAtLastSubmit;
     /** 有缓冲被拷贝写过、但还没发屏障。 */
     private boolean bufferWriteBarrierPending;
     /**
@@ -544,6 +581,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         slot.inFlight = true;
         waitSemaphore = signalSemaphore = NULL;
         int submittedSlot = slotIndex;
+        recordSubmitSummary();
         prepareSlot((slotIndex + 1) % SUBMIT_SLOTS);
         // 官方在提交后立刻 awaitSubmitCompletion(currentSubmitIndex - 2) 把在飞提交压住；这里是更
         // 强的一档：等这一次跑完再返回，于是"上一次提交里写的、下一次提交要读的"绝无重叠可能。
@@ -595,7 +633,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * which wait noticed, and which submissions were still running at that moment. Without it the crash
      * report says nothing about where to look, which is exactly what the first occurrence was like.
      */
-    private void logDeviceLost(String what, long serial) {
+    void logDeviceLost(String what, long serial) {
         StringBuilder inFlight = new StringBuilder();
         for (SubmitSlot other : slots) {
             if (other != null && other.inFlight) {
@@ -603,11 +641,75 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 inFlight.append(other.serial);
             }
         }
-        LOGGER.log(System.Logger.Level.ERROR, "VK_ERROR_DEVICE_LOST at " + what
+        // System.err 而不是 JUL：JUL 这条 logger 接的是 StreamHandler(System.out)，22:30 真机日志里
+        // 这条 ERROR 行整个丢失；System.err 会作为 [STDERR] 落盘，诊断必须保证出得来。
+        System.err.println("[lavaflow:lost] VK_ERROR_DEVICE_LOST at " + what
                 + (serial >= 0 ? " (serial=" + serial + ")" : "")
                 + ": completed=" + completedSerial + ", recording=" + recordingSerial
                 + ", in flight=[" + inFlight + "]. The device was already lost before this call; those are"
                 + " the submissions that were running when it happened.");
+        int available = (int) Math.min(recentSubmitCount, RECENT_SUBMITS);
+        int start = (recentSubmitHead - available + RECENT_SUBMITS) % RECENT_SUBMITS;
+        for (int i = 0; i < available; i++) {
+            String summary = recentSubmitSummaries[(start + i) % RECENT_SUBMITS];
+            if (summary != null) System.err.println("[lavaflow:lost] recent-submit " + summary);
+        }
+        System.err.println("[lavaflow:lost] state renderPassOpen=" + renderPassOpen
+                + " passBegun=" + passBegun + " pendingPassEnd=" + pendingPassEnd
+                + " pendingPassTimed=" + pendingPassTimed
+                + " transitionsOut=" + pendingTransitionsOut.size()
+                + " transitionsIn=" + pendingTransitionsIn.size()
+                + " bufWritesOut=" + pendingBufferWriteBarriersOut
+                + " bufWritesIn=" + pendingBufferWriteBarriersIn
+                + " bufWritePending=" + bufferWriteBarrierPending
+                + " indirectPending=" + indirectBarrierPending);
+        System.err.flush();
+    }
+
+    /**
+     * 记一份通道的提交期摘要：下一次 submit 的环形快照会带上它，设备丢失时原样打到 stderr。
+     * 与 -Dlavaflow.frameStats 无关，开关关着也能在崩溃现场看到逐通道的笔数/顶点。
+     */
+    void notePassSubmitted(String label, int colors, int draws, long vertices, long unknownVertexCommands) {
+        recordingPassCount++;
+        if (recordingPassSummaryTruncated) return;
+        int before = recordingPassSummary.length();
+        if (before > 0) recordingPassSummary.append(" > ");
+        recordingPassSummary.append(label).append("(c=").append(colors)
+                .append(",d=").append(draws).append(",v=").append(vertices);
+        if (unknownVertexCommands > 0) recordingPassSummary.append(",unk=").append(unknownVertexCommands);
+        recordingPassSummary.append(')');
+        if (recordingPassSummary.length() > 6000) {
+            recordingPassSummary.setLength(6000);
+            recordingPassSummary.append("...");
+            recordingPassSummaryTruncated = true;
+        }
+    }
+
+    private void recordSubmitSummary() {
+        String summary = "serial=" + (recordingSerial - 1) + " slot=" + slotIndex
+                + " passes=" + recordingPassCount
+                + " barriers=" + (totalBarriersRecorded - barriersAtLastSubmit)
+                + "(i=" + (totalImageBarriersRecorded - imageBarriersAtLastSubmit)
+                + ",b=" + (totalBufferBarriersRecorded - bufferBarriersAtLastSubmit)
+                + ",m=" + (totalMemoryBarriersRecorded - memoryBarriersAtLastSubmit) + ")"
+                + " begins=" + (passBeginCommands - passBeginsAtLastSubmit)
+                + " copies=" + (totalCopiesRecorded - copiesAtLastSubmit)
+                + " writes=" + (totalBufferWritesRecorded - bufferWritesAtLastSubmit)
+                + " [" + recordingPassSummary + "]";
+        recentSubmitSummaries[recentSubmitHead] = summary;
+        recentSubmitHead = (recentSubmitHead + 1) % RECENT_SUBMITS;
+        recentSubmitCount++;
+        recordingPassSummary.setLength(0);
+        recordingPassCount = 0;
+        recordingPassSummaryTruncated = false;
+        barriersAtLastSubmit = totalBarriersRecorded;
+        imageBarriersAtLastSubmit = totalImageBarriersRecorded;
+        bufferBarriersAtLastSubmit = totalBufferBarriersRecorded;
+        memoryBarriersAtLastSubmit = totalMemoryBarriersRecorded;
+        copiesAtLastSubmit = totalCopiesRecorded;
+        bufferWritesAtLastSubmit = totalBufferWritesRecorded;
+        passBeginsAtLastSubmit = passBeginCommands;
     }
 
     private void awaitFence(long fence, String what) {
@@ -686,6 +788,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         // 放在通道前正好构成完整依赖。
         try (MemoryStack stack = stackPush()) { flushPendingBarriersOut(stack); }
         renderPassOpen = true;
+        passBegun = false;
         LavaFlowRenderPass recycled = passPool.pollFirst();
         activeRenderPass = recycled == null ? new LavaFlowRenderPass(this, descriptor) : recycled.reset(descriptor);
         return activeRenderPass;
@@ -824,6 +927,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         } else {
             vkCmdEndRenderPass(commandBuffer);
         }
+        passBegun = false;
         // After the render pass ends, we can now safely flush in-pass barriers.
         try (MemoryStack stack = stackPush()) { flushPendingBarriersInAtEnd(stack); }
         // 通道真正结束了，现在才允许写时间戳（vkCmdWriteTimestamp 只许在通道外）。
@@ -856,9 +960,38 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         }
     }
 
-    void markRenderPassClosed() { renderPassOpen = false; }
+    void markRenderPassClosed() {
+        renderPassOpen = false;
+        passBegun = false;
+    }
+
+    /** begin 命令已经真正录进命令缓冲（首次或拆通道后重开）；合并续画也走这里。 */
+    void markPassBegun() {
+        passBegun = true;
+    }
+
+    /** 真正发出了一次 vkCmdBeginRenderPass / vkCmdBeginRendering（含拆通道重开）。 */
+    void markPassBeginCommand() {
+        passBegun = true;
+        passBeginCommands++;
+    }
+
+    /** 通道结束命令已经不能再往通道里录东西了（end() 非推迟分支与 endPassNow）。 */
+    void markPassEnded() {
+        passBegun = false;
+    }
 
     boolean renderPassOpen() { return renderPassOpen; }
+    boolean passBegun() { return passBegun; }
+    int passBeginCommands() { return passBeginCommands; }
+    int pendingTransitionsInCount() { return pendingTransitionsIn.size(); }
+    int pendingTransitionsOutCount() { return pendingTransitionsOut.size(); }
+    int barriersRecorded() { return barriersRecordedCount; }
+    int inPassBarriersRecorded() { return inPassBarriersCount; }
+    int invalidInPassBarriersRecorded() { return invalidInPassBarriersCount; }
+
+    /** 当前逻辑通道真的开始了才把转换记到"通道内"队列。 */
+    private boolean insideBegunPass() { return renderPassOpen && passBegun; }
 
     /** 唯一的布局转换入口：统计、记录屏障、设置 pendingLayout（真正提交屏障时 commit）。 */
     void transitionTo(LavaFlowGpuTexture texture, int targetLayout) {
@@ -904,7 +1037,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         if (sourceLayout == targetLayout) return;
         LavaFlowFrameStats.layoutTransition(texture, sourceLayout, targetLayout);
         PendingTransition pt = new PendingTransition(texture, sourceLayout, targetLayout);
-        if (renderPassOpen) {
+        if (insideBegunPass()) {
             pendingTransitionsIn.add(pt);
         } else {
             pendingTransitionsOut.add(pt);
@@ -1088,6 +1221,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     @Override public void writeToBuffer(GpuBufferSlice destination, ByteBuffer source) {
         long size = source.remaining();
         if (size == 0) return;
+        totalBufferWritesRecorded++;
         if (size > destination.length()) throw new IllegalArgumentException("Destination buffer slice is too small");
         if (FORCE_INDIRECT_EXPAND && destination.buffer() instanceof LavaFlowGpuBuffer params
                 && (params.usage() & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
@@ -1180,6 +1314,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             }
             VkBufferCopy.Buffer copy = VkBufferCopy.calloc(1, stack).srcOffset(source.offset())
                     .dstOffset(destination.offset()).size(source.length());
+            totalCopiesRecorded++;
             vkCmdCopyBuffer(commandBuffer, buffer(source).handle(), buffer(destination).handle(), copy);
             // copy 只是记录，录制时目标的主机内存还是旧内容：不能再用主机捷径读它。
             if (destination.buffer() instanceof LavaFlowGpuBuffer written) written.markGpuWritten();
@@ -1328,14 +1463,61 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                                  VkBufferMemoryBarrier.Buffer buffers,
                                  VkImageMemoryBarrier.Buffer images) {
         // 按携带的屏障类型归类，只在这里记一次——调用点有七八处，逐个加会漂。
+        barriersRecordedCount++;
+        totalBarriersRecorded++;
         if (images != null) {
             LavaFlowFrameStats.imageBarrierRecorded();
+            totalImageBarriersRecorded++;
             for (org.lwjgl.vulkan.VkImageMemoryBarrier b : images) {
                 LavaFlowFrameStats.transitionPair(b.oldLayout(), b.newLayout());
             }
         }
-        else if (buffers != null) LavaFlowFrameStats.bufferBarrierRecorded();
-        else LavaFlowFrameStats.memoryBarrierRecorded();
+        else if (buffers != null) { LavaFlowFrameStats.bufferBarrierRecorded(); totalBufferBarriersRecorded++; }
+        else { LavaFlowFrameStats.memoryBarrierRecorded(); totalMemoryBarriersRecorded++; }
+        if (insideBegunPass()) {
+            inPassBarriersCount++;
+            boolean invalid = false;
+            StringBuilder why = new StringBuilder();
+            int graphicsStages = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+                    | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                    | VK_PIPELINE_STAGE_TESSELLATION_CONTROL_SHADER_BIT
+                    | VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT
+                    | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT
+                    | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+            if ((srcStage & ~graphicsStages) != 0) {
+                invalid = true;
+                why.append(" src=0x").append(Integer.toHexString(srcStage));
+            }
+            if ((dstStage & ~graphicsStages) != 0) {
+                invalid = true;
+                why.append(" dst=0x").append(Integer.toHexString(dstStage));
+            }
+            if (images != null) {
+                for (org.lwjgl.vulkan.VkImageMemoryBarrier b : images) {
+                    if (b.oldLayout() == VK_IMAGE_LAYOUT_UNDEFINED) {
+                        invalid = true;
+                        why.append(" UNDEFINED->").append(layoutName(b.newLayout()));
+                        break;
+                    }
+                }
+            }
+            if (invalid) {
+                invalidInPassBarriersCount++;
+                String key = Integer.toHexString(srcStage) + "->" + Integer.toHexString(dstStage)
+                        + (images == null ? "" : "/img" + images.capacity());
+                if (inPassBarrierWarnings.size() < 16 && inPassBarrierWarnings.add(key)) {
+                    System.err.println("[lavaflow:barrier-in-pass] illegal stage/layout barrier recorded"
+                            + " inside a begun render pass:" + why + " (images="
+                            + (images == null ? 0 : images.capacity())
+                            + ", buffers=" + (buffers == null ? 0 : buffers.capacity()) + ")");
+                    System.err.flush();
+                }
+            }
+        }
         if (context.synchronization2() && !sync2Failed) {
             // 整段（结构体转换 + 调用）都圈进 try：转换那半段以前在 try 外面，
             // 一旦在那里抛异常，解码器状态被留在半截，游戏侧就会报
@@ -1490,7 +1672,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     void flushBufferWriteBarrier() {
         if (!bufferWriteBarrierPending) return;
         bufferWriteBarrierPending = false;
-        if (renderPassOpen) pendingBufferWriteBarriersIn++;
+        if (insideBegunPass()) pendingBufferWriteBarriersIn++;
         else pendingBufferWriteBarriersOut++;
         recentlyWrittenBuffers.clear();
     }
@@ -1498,7 +1680,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
 
     /** Flush pending image transitions and memory barriers outside render passes. */
     /** 布局名，只给诊断行用——报告里出现裸整数（1000001002 之类）读不出含义。 */
-    private static String layoutName(int layout) {
+    static String layoutName(int layout) {
         return switch (layout) {
             case 0 -> "UNDEFINED";
             case 1 -> "GENERAL";
@@ -1622,6 +1804,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             LavaFlowFrameStats.barrierRecorded();
             LavaFlowFrameStats.copyBarrierRecorded();
             pendingBufferWriteBarriersOut = 0;
+            // 间接参数写完后，通道外的访问屏障已在这里发出（NARROW 的 COPY_DST_STAGES 含
+            // DRAW_INDIRECT，否则是 ALL_COMMANDS），这条依赖已经建立，不再需要下一笔绘制拆通道。
+            clearIndirectBarrierPending();
         }
 
         pendingTransitionsOut.clear();
@@ -1644,7 +1829,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     void flushPendingBarriersIn(MemoryStack stack) {
         if (pendingTransitionsIn.isEmpty() && pendingBufferWriteBarriersIn == 0) return;
 
-        if (context.dynamicRendering() && renderPassOpen) {
+        if (context.dynamicRendering() && insideBegunPass()) {
             return; // Will be flushed at endPassNow()
         }
 

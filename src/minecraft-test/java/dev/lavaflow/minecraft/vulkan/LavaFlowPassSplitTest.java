@@ -310,6 +310,281 @@ class LavaFlowPassSplitTest {
         }
     }
 
+    /**
+     * 真机 legacy 路径：新建纹理当附件的布局转换必须在 vkCmdBeginRenderPass 之前发出。
+     *
+     * <p>旧缺陷：createRenderPass 已把 renderPassOpen 置真但通道还没 begin，transitionTo 把这些
+     * 转换排进"通道内"队列，通道内再也发不出去（flushPendingBarriersIn 在 dynamicRendering 下直接
+     * 返回；legacy 下在 begun 通道内发 TOP_OF_PIPE / UNDEFINED 非法），并且晚于 initialLayout。
+     * 这里断言：begin 一次、没有任何通道内屏障、两个队列都清空、实际布局已到附件布局、验证层无告警。
+     */
+    @Test
+    void legacyFreshAttachmentsTransitionBeforeBegin() throws Exception {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assertTrue(LavaFlowFrameStats.enabled(),
+                "计数由 -Dlavaflow.frameStats=true 门控，关着时恒为 0，这条断言会空过");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.forceLegacyRenderPass", "true",
+                "lavaflow.validation", "true"));
+        LavaFlowDevice device = null;
+        LavaFlowGpuTexture color = null;
+        LavaFlowGpuTexture depth = null;
+        LavaFlowRenderPipeline pipeline = null;
+        GpuTextureView colorView = null;
+        GpuTextureView depthView = null;
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+            device = new LavaFlowDevice();
+            LavaFlowVulkanContext context = device.context();
+            assertTrue(!context.dynamicRendering(),
+                    "forceLegacyRenderPass 没生效：这条用例必须覆盖真机 legacy 路径");
+            assumeTrue(context.validationEnabled(),
+                    "lavaflow.validation 请求了但验证层没装上，断言没有意义");
+            LavaFlowCommandEncoder encoder = (LavaFlowCommandEncoder) device.createCommandEncoder();
+            color = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "legacy timing color",
+                    GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            depth = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "legacy timing depth",
+                    GpuFormat.D32_FLOAT, SIZE, SIZE, 1, 1);
+            pipeline = (LavaFlowRenderPipeline) device.compilePipeline(plainCreateInfo()).finishCompile();
+            colorView = device.createTextureView(color, 0, 1);
+            depthView = device.createTextureView(depth, 0, 1);
+
+            RenderPassLayout passLayout = RenderPassLayout.simple("lavaflow test",
+                    GpuFormat.RGBA8_UNORM, 1, GpuFormat.D32_FLOAT);
+            RenderPassDescriptor.Builder builder = RenderPassDescriptor.builder(
+                    () -> "legacy timing pass", passLayout);
+            builder.withAttachment(colorView, new Vector4f(0, 0, 0, 1));
+            builder.withAttachment(depthView, 1.0f);
+            RenderPassDescriptor descriptor = builder.build(new RenderPass.RenderArea(0, 0, SIZE, SIZE));
+            long invalidBefore = encoder.invalidInPassBarriersRecorded();
+            long inPassBefore = encoder.inPassBarriersRecorded();
+            long beginsBefore = encoder.passBeginCommands();
+
+            RenderPassBackend pass = encoder.createRenderPass(descriptor);
+            pass.setPipeline(pipeline);
+            pass.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+
+            assertEquals(1, encoder.passBeginCommands() - beginsBefore, "这一份通道只应真的 begin 一次");
+            assertEquals(0, encoder.inPassBarriersRecorded() - inPassBefore,
+                    "新建附件的布局转换必须在 begin 之前发完，通道内不应有屏障");
+            assertEquals(0, encoder.invalidInPassBarriersRecorded() - invalidBefore,
+                    "通道内不允许出现非法阶段/UNDEFINED 转换屏障");
+            assertEquals(0, encoder.pendingTransitionsInCount(), "通道内队列应保持为空");
+            assertEquals(0, encoder.pendingTransitionsOutCount(), "begin 前的转换应已全部发出");
+            assertEquals(LavaFlowVk.colorAttachmentLayout(), color.layout(),
+                    "颜色附件应在 begin 前转好布局");
+            assertEquals(LavaFlowVk.depthAttachmentLayout(), depth.layout(),
+                    "深度附件应在 begin 前转好布局");
+            device.completePending();
+
+            depthView.close(); depthView = null;
+            colorView.close(); colorView = null;
+            pipeline.close(); pipeline = null;
+            depth.close(); depth = null;
+            color.close(); color = null;
+            device.completePending();
+            device.close(); device = null;
+
+            assertTrue(context.validationMessages().isEmpty(),
+                    () -> "legacy 新建附件转换路径产生了验证层告警： " + context.validationMessages());
+        } finally {
+            if (pipeline != null) pipeline.close();
+            if (colorView != null) colorView.close();
+            if (depthView != null) depthView.close();
+            if (color != null) color.close();
+            if (depth != null) depth.close();
+            if (device != null) {
+                device.completePending();
+                device.close();
+            }
+            restore(saved);
+            SDL_Quit();
+        }
+    }
+
+    /**
+     * 挂起合并的正负对照：无转换/屏障时能续画（begin 命令不增加、mergeHits 增加）；下一份需要
+     * 布局转换时必须先收掉挂起通道（begin 命令增加、mergeHits 不增加），不能恒合并或恒不合并。
+     */
+    @Test
+    void legacyMergeContinuesOnlyWithoutPendingTransitionsOrBarriers() throws Exception {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assertTrue(LavaFlowFrameStats.enabled(),
+                "mergeHits 计数由 -Dlavaflow.frameStats=true 门控，关着时恒为 0，这条断言会空过");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.forceLegacyRenderPass", "true",
+                "lavaflow.validation", "true"));
+        LavaFlowDevice device = null;
+        LavaFlowGpuTexture color = null;
+        LavaFlowGpuTexture depth = null;
+        LavaFlowGpuTexture sampledA = null;
+        LavaFlowGpuTexture sampledB = null;
+        LavaFlowGpuSampler sampler = null;
+        LavaFlowRenderPipeline pipeline = null;
+        GpuTextureView colorView = null;
+        GpuTextureView depthView = null;
+        GpuTextureView sampledAView = null;
+        GpuTextureView sampledBView = null;
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+            device = new LavaFlowDevice();
+            LavaFlowVulkanContext context = device.context();
+            assertTrue(!context.dynamicRendering(), "forceLegacyRenderPass 没生效");
+            assumeTrue(context.validationEnabled(),
+                    "lavaflow.validation 请求了但验证层没装上，断言没有意义");
+            LavaFlowCommandEncoder encoder = (LavaFlowCommandEncoder) device.createCommandEncoder();
+            color = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "legacy merge color",
+                    GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            depth = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "legacy merge depth",
+                    GpuFormat.D32_FLOAT, SIZE, SIZE, 1, 1);
+            sampledA = new LavaFlowGpuTexture(device, GpuTexture.USAGE_TEXTURE_BINDING,
+                    "legacy merge sampled A", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            sampledB = new LavaFlowGpuTexture(device, GpuTexture.USAGE_TEXTURE_BINDING,
+                    "legacy merge sampled B", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            colorView = device.createTextureView(color, 0, 1);
+            depthView = device.createTextureView(depth, 0, 1);
+            sampledAView = device.createTextureView(sampledA, 0, 1);
+            sampledBView = device.createTextureView(sampledB, 0, 1);
+            sampler = (LavaFlowGpuSampler) device.createSampler(
+                    AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+                    FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+            pipeline = (LavaFlowRenderPipeline) device.compilePipeline(createInfo()).finishCompile();
+            RenderPassLayout passLayout = RenderPassLayout.simple("lavaflow test",
+                    GpuFormat.RGBA8_UNORM, 1, GpuFormat.D32_FLOAT);
+            RenderPass.RenderArea area = new RenderPass.RenderArea(0, 0, SIZE, SIZE);
+
+            long beginsBefore = encoder.passBeginCommands();
+            long mergesBefore = LavaFlowFrameStats.mergeHitsTotal();
+
+            // 正面对照：A 画一笔，submitRenderPass 推迟结束（默认白名单里的模糊通道标签）。
+            // 两段不能带清屏值：带清屏值会多出 CLEAR loadOp，A 与 B 的 render pass 句柄不同，
+            // resumeIntoPass 就合不上——那验的是句柄不同，不是续画合并。
+            RenderPassDescriptor.Builder aBuilder = RenderPassDescriptor.builder(
+                    () -> "Post pass minecraft:blur/5", passLayout);
+            aBuilder.withAttachment(colorView);
+            aBuilder.withAttachment(depthView);
+            RenderPassBackend a = encoder.createRenderPass(aBuilder.build(area));
+            a.setPipeline(pipeline);
+            a.setUniform(0, new TextureViewAndSampler(sampledAView, sampler));
+            a.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+
+            // B 同附件同区域、不带清屏、不触发转换/屏障：应接着 A 的物理通道续画，不重新 begin。
+            RenderPassDescriptor.Builder bBuilder = RenderPassDescriptor.builder(
+                    () -> "merge positive next", passLayout);
+            bBuilder.withAttachment(colorView);
+            bBuilder.withAttachment(depthView);
+            RenderPassBackend b = encoder.createRenderPass(bBuilder.build(area));
+            b.setPipeline(pipeline);
+            b.setUniform(0, new TextureViewAndSampler(sampledAView, sampler));
+            b.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+            assertEquals(1, encoder.passBeginCommands() - beginsBefore,
+                    "A begin 一次、B 续画不 begin");
+            assertEquals(1, LavaFlowFrameStats.mergeHitsTotal() - mergesBefore,
+                    "无转换/屏障的下一份通道应续画合并");
+            assertEquals(0, encoder.invalidInPassBarriersRecorded(),
+                    "正面对照不应产生任何非法通道内屏障");
+
+            // 负面对照：C 再挂起一次，D 绑定新建采样纹理（必须布局转换）→ 合并必须先被收掉再重开。
+            RenderPassDescriptor.Builder cBuilder = RenderPassDescriptor.builder(
+                    () -> "Post pass minecraft:blur/5", passLayout);
+            cBuilder.withAttachment(colorView);
+            cBuilder.withAttachment(depthView);
+            RenderPassBackend c = encoder.createRenderPass(cBuilder.build(area));
+            c.setPipeline(pipeline);
+            c.setUniform(0, new TextureViewAndSampler(sampledAView, sampler));
+            c.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+            assertEquals(2, encoder.passBeginCommands() - beginsBefore, "C 是新的一份通道，需要 begin");
+
+            RenderPassDescriptor.Builder dBuilder = RenderPassDescriptor.builder(
+                    () -> "merge negative next", passLayout);
+            dBuilder.withAttachment(colorView);
+            dBuilder.withAttachment(depthView);
+            RenderPassBackend d = encoder.createRenderPass(dBuilder.build(area));
+            d.setPipeline(pipeline);
+            d.setUniform(0, new TextureViewAndSampler(sampledBView, sampler));
+            d.draw(3, 1, 0, 0);
+            encoder.submitRenderPass();
+            assertEquals(3, encoder.passBeginCommands() - beginsBefore,
+                    "D 有转换要发，挂起的 C 必须先收掉，D 重新 begin");
+            assertEquals(1, LavaFlowFrameStats.mergeHitsTotal() - mergesBefore,
+                    "有转换时不得续画合并（负面对照，证明不是恒合并）");
+            assertEquals(0, encoder.invalidInPassBarriersRecorded(),
+                    "负面对照的转换同样必须发生在 begin 之前");
+            assertEquals(0, encoder.pendingTransitionsInCount(), "通道内队列应保持为空");
+            assertEquals(0, encoder.pendingTransitionsOutCount(), "通道外转换应已及时发出");
+            assertEquals(LavaFlowVk.sampledLayout(), sampledB.layout(),
+                    "D 的新建采样纹理应在 D begin 前转成采样布局");
+            device.completePending();
+
+            sampledBView.close(); sampledBView = null;
+            sampledAView.close(); sampledAView = null;
+            depthView.close(); depthView = null;
+            colorView.close(); colorView = null;
+            pipeline.close(); pipeline = null;
+            sampler.close(); sampler = null;
+            sampledB.close(); sampledB = null;
+            sampledA.close(); sampledA = null;
+            depth.close(); depth = null;
+            color.close(); color = null;
+            device.completePending();
+            device.close(); device = null;
+
+            assertTrue(context.validationMessages().isEmpty(),
+                    () -> "legacy 合并正负对照产生了验证层告警： " + context.validationMessages());
+        } finally {
+            if (pipeline != null) pipeline.close();
+            if (sampler != null) sampler.close();
+            if (sampledAView != null) sampledAView.close();
+            if (sampledBView != null) sampledBView.close();
+            if (colorView != null) colorView.close();
+            if (depthView != null) depthView.close();
+            if (sampledA != null) sampledA.close();
+            if (sampledB != null) sampledB.close();
+            if (color != null) color.close();
+            if (depth != null) depth.close();
+            if (device != null) {
+                device.completePending();
+                device.close();
+            }
+            restore(saved);
+            SDL_Quit();
+        }
+    }
+
+    private static CompiledRenderPipeline.CreateInfo plainCreateInfo() {
+        return new CompiledRenderPipeline.CreateInfo(
+                "legacy timing pass test",
+                List.of(
+                        new CompiledShader("vertex", "main",
+                                LavaFlowShaderc.compile(VERTEX_SOURCE,
+                                        shaderc_glsl_vertex_shader, "legacy-timing-vertex"),
+                                ShaderType.VERTEX),
+                        new CompiledShader("fragment", "main",
+                                LavaFlowShaderc.compile(
+                                        "#version 450\nlayout(location = 0) out vec4 outColor;\n"
+                                                + "void main() { outColor = vec4(1.0); }",
+                                        shaderc_glsl_fragment_shader, "legacy-timing-fragment"),
+                                ShaderType.FRAGMENT)),
+                List.of(),
+                List.of(),
+                List.of(),
+                0,
+                DepthStencilState.DEFAULT,
+                PolygonMode.FILL,
+                false,
+                List.of(new ColorTargetState(Optional.empty(),
+                        ColorTargetState.WRITE_ALL)),
+                PrimitiveTopology.TRIANGLES,
+                RenderPassLayout.simple("lavaflow test", GpuFormat.RGBA8_UNORM, 1,
+                        GpuFormat.D32_FLOAT).subpass(0));
+    }
+
     private static CompiledRenderPipeline.CreateInfo createInfo() {
         return new CompiledRenderPipeline.CreateInfo(
                 "pass split test",

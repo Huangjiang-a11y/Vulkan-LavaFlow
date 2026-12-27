@@ -126,6 +126,8 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private int seqDraws;
     /** 这一份通道提交的顶点数（索引绘制按 indexCount × instanceCount，非索引按 vertexCount × instanceCount）。 */
     private long seqVertices;
+    /** 这一份通道里参数不可主机读、顶点数未知的间接绘制命令条数（仅诊断）。 */
+    private long seqUnknownIndirect;
     /** 当前这一次真正录进命令缓冲的 render pass 实例已提交的顶点数：通道被拆开后清零。 */
     private long passVertices;
     /**
@@ -363,6 +365,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         this.descriptor = descriptor;
         seqDraws = 0;
         seqVertices = 0;
+        seqUnknownIndirect = 0;
         passVertices = 0;
         maxPassVertices = maxPassVerticesSetting();
         uniforms.clear();
@@ -644,6 +647,11 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         // 原来记的是视图句柄，texture.handle() == lastDepthAttachment 永远不成立，通道内清屏与推迟清屏都失效。
         encoder.noteDepthAttachment(depthView == null ? 0L : depthView.texture().handle());
         try (MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            // 通道未 begin 时排队的布局转换/缓冲屏障都在 Out 那一侧；这里必须在 begin 之前发掉。
+            // 否则它们会被拖到通道内第一次 flushPendingBarriersIn 才发，legacy 通道里就成了
+            // TOP_OF_PIPE / ALL_COMMANDS / UNDEFINED→ 的非法通道内屏障（且晚于 initialLayout）。
+            // 队列空时这个方法自己早退，不会打断真正可以续画的合并。
+            encoder.flushPendingBarriersOut(stack);
             // 计时槽要在 begin 之后取：beginLegacy 若续画进挂起的通道，这里拿到的就是那份通道尚未写
             // 时间戳的同一槽；若续画失败，endPassNow 已把挂起通道的时间戳写掉并推进计数，这里才拿到
             // 下一个空槽。反过来先取槽再 begin，会把新通道的标签写进挂起通道的槽，续画失败时同一槽
@@ -704,7 +712,10 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             if (!deferred) {
                 if (context.dynamicRendering()) cmdEndRendering(encoder.commandBuffer());
                 else vkCmdEndRenderPass(encoder.commandBuffer());
+                encoder.markPassEnded();
             }
+            // 提交摘要：无论 frameStats 开没开都记进编码器的环形快照，设备丢失时打 stderr。
+            encoder.notePassSubmitted(passLabel(), colorSlotCount(), seqDraws, seqVertices, seqUnknownIndirect);
             // 通道序列不再逐条打印：只记进五秒汇总（按通道名聚合份数与平均绘制数），
             // 要看原始行加 -Dlavaflow.logPassRaw=true。
             if (LavaFlowFrameStats.enabled()) {
@@ -715,6 +726,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             // 于是 Main 报出十七万笔这种明显不可能是真的数字。
             seqDraws = 0;
             seqVertices = 0;
+            seqUnknownIndirect = 0;
             // 推迟结束时不能写时间戳（只许在通道外），交给 endPassNow 在真正结束后补。
             if (deferred) encoder.deferTimedPass(timedPass);
             else encoder.endTimedPass(timedPass);
@@ -881,6 +893,44 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         rendering.renderArea().extent().set(area.width(), area.height());
         if (depthAttachment != null) rendering.pDepthAttachment(depthAttachment);
         cmdBeginRendering(encoder.commandBuffer(), rendering);
+        encoder.markPassBeginCommand();
+    }
+
+    /**
+     * vkCmdBeginRenderPass 要求每个附件的实际布局等于 render pass 创建时声明的 initialLayout。
+     * 不一致在 Mali 上不报错，只表现为随机花屏/漏画，所以这里在 begin 前显式核对一次并打 stderr。
+     */
+    private static final java.util.Set<String> LEGACY_LAYOUT_WARNED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.List<LavaFlowGpuTexture> legacyLayoutCheckScratch = new java.util.ArrayList<>();
+    private void checkLegacyInitialLayouts(long renderPass) {
+        int[] expected = context.legacyInitialLayouts(renderPass);
+        if (expected == null) return;
+        java.util.List<LavaFlowGpuTexture> actualTextures = legacyLayoutCheckScratch;
+        actualTextures.clear();
+        if (layoutViews != null) {
+            for (int i = 0; i < expected.length; i++) actualTextures.add(viewOfLayoutIndex(i));
+        } else {
+            for (LavaFlowGpuTextureView view : colorViews) {
+                if (view != null) actualTextures.add(view.texture());
+            }
+            if (depthView != null) actualTextures.add(depthView.texture());
+        }
+        int n = Math.min(expected.length, actualTextures.size());
+        for (int i = 0; i < n; i++) {
+            LavaFlowGpuTexture texture = actualTextures.get(i);
+            if (texture == null || texture.isClosed()) continue;
+            int actual = texture.effectiveLayout();
+            if (actual == expected[i]) continue;
+            String key = passLabel() + '#' + i + ':' + actual + "!=" + expected[i];
+            if (LEGACY_LAYOUT_WARNED.size() < 32 && LEGACY_LAYOUT_WARNED.add(key)) {
+                System.err.println("[lavaflow:layout-mismatch] pass=\"" + passLabel() + "\" attachment=" + i
+                        + " texture=\"" + texture.getLabel() + "\" initialLayout="
+                        + LavaFlowCommandEncoder.layoutName(expected[i]) + " actual="
+                        + LavaFlowCommandEncoder.layoutName(actual));
+                System.err.flush();
+            }
+        }
     }
 
     /**
@@ -967,6 +1017,8 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             // 续录等于把这次清屏吞掉（26.3 早就带这条判据，26.4/26.2 之前漏了）。
             if (encoder.resumeIntoPass(false, beginRenderPass, framebuffer,
                     area.x(), area.y(), area.width(), area.height(), passLabel(), hasClears)) {
+                // 物理通道还开着并已 begin；新 pass 对象沿用它的 begun 状态。
+                encoder.markPassBegun();
                 return;
             }
             encoder.noteMergeCandidate(false, beginRenderPass, framebuffer,
@@ -976,7 +1028,9 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                 .renderPass(beginRenderPass).framebuffer(framebuffer).pClearValues(clearValues);
         begin.renderArea().offset().set(area.x(), area.y());
         begin.renderArea().extent().set(area.width(), area.height());
+        checkLegacyInitialLayouts(beginRenderPass);
         vkCmdBeginRenderPass(encoder.commandBuffer(), begin, VK_SUBPASS_CONTENTS_INLINE);
+        encoder.markPassBeginCommand();
     }
 
     /**
@@ -1182,6 +1236,11 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         if (vertices <= 0L) return;
         seqVertices += vertices;
         passVertices += vertices;
+    }
+
+    /** 参数不可主机读的间接绘制：顶点数未知，只记命令条数供丢失现场对账。 */
+    private void noteUnknownIndirectCommands(long commands) {
+        if (commands > 0L) seqUnknownIndirect += commands;
     }
 
     /**
@@ -1902,6 +1961,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             // 参数主机可读时顺手核对本批顶点数，供 per-pass 几何统计与预算拆通道；不可读就只能记条数。
             long vertices = readIndirectVertices(parameters, buffer.offset(), count, true);
             if (vertices >= 0L) maybeSplitForGeometryBudget(vertices);
+            else noteUnknownIndirectCommands(count);
             if (vertices > 0L) noteDrawVertices(vertices);
             vkCmdDrawIndexedIndirectClamped(encoder.commandBuffer(), parameters.handle(),
                     buffer.offset(), count);
@@ -1926,6 +1986,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                         buffer.offset() + (long) draw * VkDrawIndexedIndirectCommand.SIZEOF,
                         1, VkDrawIndexedIndirectCommand.SIZEOF);
             }
+            noteUnknownIndirectCommands(count);
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }
@@ -1941,6 +2002,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                         buffer.offset() + (long) draw * VkDrawIndexedIndirectCommand.SIZEOF,
                         1, VkDrawIndexedIndirectCommand.SIZEOF);
             }
+            noteUnknownIndirectCommands(count);
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }
@@ -2032,6 +2094,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             // 非索引版同样受 maxDrawIndirectCount 限制。
             long vertices = readIndirectVertices(parameters, buffer.offset(), count, false);
             if (vertices >= 0L) maybeSplitForGeometryBudget(vertices);
+            else noteUnknownIndirectCommands(count);
             if (vertices > 0L) noteDrawVertices(vertices);
             vkCmdDrawIndirectClamped(encoder.commandBuffer(), parameters.handle(), buffer.offset(), count);
             LavaFlowFrameStats.indirectNative(count);
@@ -2051,6 +2114,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                         buffer.offset() + (long) draw * VkDrawIndirectCommand.SIZEOF,
                         1, VkDrawIndirectCommand.SIZEOF);
             }
+            noteUnknownIndirectCommands(count);
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }
@@ -2062,6 +2126,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                         buffer.offset() + (long) draw * VkDrawIndirectCommand.SIZEOF,
                         1, VkDrawIndirectCommand.SIZEOF);
             }
+            noteUnknownIndirectCommands(count);
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }

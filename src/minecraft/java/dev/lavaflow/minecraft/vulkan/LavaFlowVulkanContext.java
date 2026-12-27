@@ -107,6 +107,8 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     private boolean vertexAttributeDivisor;
     private Set<String> enabledExtensions = Set.of();
     private final Map<LegacyRenderPassKey, Long> legacyRenderPasses = new HashMap<>();
+    /** 每个旧版 render pass 句柄各附件的 initialLayout（顺序与附件一致），只供 begin 前诊断核对。 */
+    private final Map<Long, int[]> legacyPassInitialLayouts = new HashMap<>();
     private final Map<LegacyFramebufferKey, Long> legacyFramebuffers = new HashMap<>();
     /** 多子通道通道按子通道结构签名缓存：OIT 这类 layout 不能塌成单子通道。 */
     private final Map<String, Long> legacyLayoutPasses = new HashMap<>();
@@ -1217,6 +1219,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         try (MemoryStack stack = stackPush()) {
             int attachmentCount = depthFormat == VK_FORMAT_UNDEFINED ? 0 : 1;
             for (int format : colorFormats) if (format != VK_FORMAT_UNDEFINED) attachmentCount++;
+            int[] initialLayouts = new int[attachmentCount];
             VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(attachmentCount, stack);
             VkAttachmentReference.Buffer colorReferences = VkAttachmentReference.calloc(colorFormats.length, stack);
             int attachmentIndex = 0;
@@ -1227,6 +1230,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                             .layout(LavaFlowVk.colorAttachmentLayout());
                     continue;
                 }
+                initialLayouts[attachmentIndex] = LavaFlowVk.colorAttachmentLayout();
                 attachments.get(attachmentIndex).format(format).samples(VK_SAMPLE_COUNT_1_BIT)
                         .loadOp(colorLoadOps[i])
                         .storeOp(colorStores[i] ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE)
@@ -1239,6 +1243,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             }
             VkAttachmentReference depthReference = null;
             if (depthFormat != VK_FORMAT_UNDEFINED) {
+                initialLayouts[attachmentIndex] = LavaFlowVk.depthAttachmentLayout();
                 attachments.get(attachmentIndex).format(depthFormat).samples(VK_SAMPLE_COUNT_1_BIT)
                         .loadOp(depthLoadOp)
                         .storeOp(depthStore ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE)
@@ -1299,8 +1304,14 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             check(vkCreateRenderPass(device, info, null, out), "vkCreateRenderPass(fallback)");
             long renderPass = out.get(0);
             legacyRenderPasses.put(key.copy(), renderPass);
+            legacyPassInitialLayouts.put(renderPass, initialLayouts);
             return renderPass;
         }
+    }
+
+    /** 该旧版 render pass 每个附件的 initialLayout；未知句柄返回 null。 */
+    synchronized int[] legacyInitialLayouts(long renderPass) {
+        return legacyPassInitialLayouts.get(renderPass);
     }
 
     /**
@@ -1366,11 +1377,13 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             // attachmentGeneral（默认开）的机器上深度实际停在 GENERAL，vkCmdBeginRenderPass
             // 的 initialLayout 与实际布局不符——规范上是未定义行为，真机上表现为随机花屏/漏画。
             int depthLayout = LavaFlowVk.depthAttachmentLayout();
+            int[] initialLayouts = new int[n];
             VkAttachmentDescription.Buffer attachments = VkAttachmentDescription.calloc(n, stack);
             for (int i = 0; i < n; i++) {
                 boolean isDepth = i == depthLayoutIndex;
                 int layout = isDepth ? depthLayout
                         : (general[i] ? VK_IMAGE_LAYOUT_GENERAL : colorLayout);
+                initialLayouts[i] = layout;
                 attachments.get(i).format(formats[i]).samples(VK_SAMPLE_COUNT_1_BIT)
                         .loadOp(isDepth ? depthLoadOp : loadOps[i])
                         .storeOp((isDepth ? depthStore : storeFlags[i])
@@ -1462,6 +1475,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             check(vkCreateRenderPass(device, info, null, out), "vkCreateRenderPass(layout)");
             long handle = out.get(0);
             legacyLayoutPasses.put(key, handle);
+            legacyPassInitialLayouts.put(handle, initialLayouts);
             return handle;
         }
     }
@@ -1650,6 +1664,8 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             for (long renderPass : legacyRenderPasses.values()) vkDestroyRenderPass(device, renderPass, null);
             for (long renderPass : legacyLayoutPasses.values()) vkDestroyRenderPass(device, renderPass, null);
             legacyRenderPasses.clear();
+            legacyLayoutPasses.clear();
+            legacyPassInitialLayouts.clear();
         }
         if (commandPool != NULL) vkDestroyCommandPool(device, commandPool, null);
         if (device != null) vkDestroyDevice(device, null);

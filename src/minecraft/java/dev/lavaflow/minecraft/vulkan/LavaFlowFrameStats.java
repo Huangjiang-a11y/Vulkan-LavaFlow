@@ -682,6 +682,7 @@ public final class LavaFlowFrameStats {
     static long indexBufferBindRepeatsTotal() { return indexBufferBindRepeats; }
     static long passSplitsTotal() { return passSplits; }
     static long passGeometrySplitsTotal() { return passGeometrySplits; }
+    static long mergeHitsTotal() { return mergeHits; }
     static long gpuFramesTotal() { return gpuFrames; }
     static double gpuMillisTotal() { return gpuMillis; }
     static long descriptorPushesTotal() { return descriptorPushes; }
