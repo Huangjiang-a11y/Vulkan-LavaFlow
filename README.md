@@ -12,15 +12,15 @@ LavaFlow 是 Minecraft Blaze3D API 的实验性 **Vulkan 1.0+ 图形后端**：�
 
 | 分支 | Minecraft | 当前版本 | 定位 |
 | --- | --- | --- | --- |
-| `26.4` | 26.4.1 | 1.0.0-alpha | 主开发分支，新特性先落这里 |
-| `26.3` | 26.3 | 1.0.0-alpha | 跟随 26.3 稳定版 |
-| `26.2` | 26.2 | 1.0.0-alpha | 跟随 26.2 稳定版 |
+| `26.4` | 26.4.1 | 1.0.0-Beta | 主开发分支，新特性先落这里 |
+| `26.3` | 26.3 | 1.0.0-Beta | 跟随 26.3 稳定版 |
+| `26.2` | 26.2 | 1.0.0-Beta | 跟随 26.2 稳定版 |
 
-当前分支：**`26.2`**，目标 Minecraft **26.2**，版本 **1.0.0-alpha**。
+当前分支：**`26.2`**，目标 Minecraft **26.2**，版本 **1.0.0-Beta**。
 
 ## 快速开始
 
-1. 取本分支的构建产物：`lavaflow-26.2-1.0.0-alpha.jar`（[Releases](https://github.com/Huangjiang-a11y/Vulkan-LavaFlow/releases) 页面或 CI 产物）。
+1. 取本分支的构建产物：`lavaflow-26.2-1.0.0-Beta.jar`（[Releases](https://github.com/Huangjiang-a11y/Vulkan-LavaFlow/releases) 页面或 CI 产物）。
 2. 放进该实例的 `mods` 目录。
 3. 把实例图形 API 选为 Vulkan，用 Java 25 启动。
 4. 出问题先看 `logs/latest.log` 中以 `[LavaFlow` 开头的行；诊断开关见 Wiki 的[验证与诊断](https://github.com/Huangjiang-a11y/Vulkan-LavaFlow/wiki/Diagnostics)。
