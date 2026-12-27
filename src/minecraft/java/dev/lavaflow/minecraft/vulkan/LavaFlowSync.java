@@ -88,6 +88,15 @@ final class LavaFlowSync {
     /** 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。 */
     static final boolean SERIALIZE_SUBMIT = Boolean.getBoolean("lavaflow.serializeSubmit");
 
+    /**
+     * 诊断开关：把纯间接参数缓冲分配成 host-visible，并把 {@code writeToBuffer} 直接写进它的
+     * 常驻映射，于是 {@code drawIndexedIndirect} 能在 CPU 上读出参数、展开成普通绘制。
+     *
+     * <p>只在缓冲用途位只含 {@code INDIRECT_PARAMETERS} 与拷贝位时生效；transient 块那种带
+     * VERTEX/INDEX/UNIFORM 的复合用途缓冲不能因为含间接位整块掉进系统内存。
+     */
+    static final boolean FORCE_INDIRECT_EXPAND = Boolean.getBoolean("lavaflow.forceIndirectExpand");
+
     private LavaFlowSync() {}
 
     static void logConfiguration() {
@@ -95,6 +104,7 @@ final class LavaFlowSync {
         : "global(" + (COPY_BARRIER_EAGER ? "eager" : "deferred") + ", per copy)")
                         + " warBarrier=" + COPY_WAR_BARRIER
                         + " serializeSubmit=" + SERIALIZE_SUBMIT
-                        + " directWrites=" + DIRECT_WRITES);
+                        + " directWrites=" + DIRECT_WRITES
+                        + " forceIndirectExpand=" + FORCE_INDIRECT_EXPAND);
     }
 }

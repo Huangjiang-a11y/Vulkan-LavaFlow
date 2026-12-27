@@ -1275,7 +1275,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * 在 snapshot-8 正常、到 snapshot-10 闪。打开这个开关，整帧里就不再有 DRAW_INDIRECT —— 画面要是
      * 恢复正常，那闪就钉在这条路径上；要是照样闪，indirect 就被排除，方向得换。
      */
-    private static final boolean FORCE_INDIRECT_EXPAND = Boolean.getBoolean("lavaflow.forceIndirectExpand");
+    private static final java.util.concurrent.atomic.AtomicBoolean FORCE_INDIRECT_EXPAND_REPORTED =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     @Override public void writeToBuffer(GpuBufferSlice destination, ByteBuffer source) {
         long size = source.remaining();
@@ -1292,10 +1293,20 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     + " renderPassOpen=" + renderPassOpen + " passBegun=" + passBegun);
             System.err.flush();
         }
-        if (FORCE_INDIRECT_EXPAND && destination.buffer() instanceof LavaFlowGpuBuffer params
+        if (LavaFlowSync.FORCE_INDIRECT_EXPAND
+                && destination.buffer() instanceof LavaFlowGpuBuffer params
                 && (params.usage() & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
+                && directWriteReady(params)
                 && params.writeMappedIfAvailable(destination.offset(), source)) {
             // 字节已经落在 GPU 读的同一块内存里，主机副本为准；没有设备拷贝，也就没有要等的 TRANSFER。
+            LavaFlowFrameStats.bufferUploaded(size);
+            LavaFlowFrameStats.directWriteRecorded();
+            if (FORCE_INDIRECT_EXPAND_REPORTED.compareAndSet(false, true)) {
+                System.err.println("[lavaflow:indirect-expand] direct-mapped indirect parameters active: buffer="
+                        + Long.toHexString(params.handle()) + " size=" + params.size()
+                        + " usage=" + params.usage() + " hostVisible=" + params.hostVisible());
+                System.err.flush();
+            }
             return;
         }
         // directWrites（默认开，-Dlavaflow.directWrites=false 关）：MAP_WRITE 的缓冲和 uniform

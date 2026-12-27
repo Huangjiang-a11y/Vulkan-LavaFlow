@@ -44,12 +44,17 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     private boolean unreadableReported;
 
     LavaFlowGpuBuffer(LavaFlowDevice device, int usage, long size) {
+        this(device, usage, size, LavaFlowSync.FORCE_INDIRECT_EXPAND);
+    }
+
+    LavaFlowGpuBuffer(LavaFlowDevice device, int usage, long size, boolean forceIndirectExpand) {
         if (size <= 0) throw new IllegalArgumentException("Buffer size must be positive");
         this.usage = usage;
         this.size = size;
         this.device = device;
         this.context = device.context();
-        this.hostVisibleMemory = hostVisibleMemory(usage, LavaFlowSync.DIRECT_WRITES, context.unifiedMemory());
+        this.hostVisibleMemory = hostVisibleMemory(usage, LavaFlowSync.DIRECT_WRITES,
+                context.unifiedMemory(), forceIndirectExpand);
         long createdBuffer = NULL;
         long allocatedMemory = NULL;
         try (MemoryStack stack = stackPush()) {
@@ -143,6 +148,9 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     /** uniform 直写只收“纯 uniform 用途”（含拷贝位）的缓冲，复合用途块仍要留在设备本地。 */
     private static final int DIRECT_UNIFORM_USAGES = GpuBuffer.USAGE_UNIFORM
             | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC;
+    /** 间接参数直写只收“纯间接参数用途”（含拷贝位）的缓冲，复合用途块仍要留在设备本地。 */
+    private static final int DIRECT_INDIRECT_USAGES = GpuBuffer.USAGE_INDIRECT_PARAMETERS
+            | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC;
 
     /**
      * 是否分配在 HOST_VISIBLE | HOST_COHERENT 内存里。映射型 buffer 一直如此；directWrites 打开且
@@ -154,8 +162,11 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
      * 改成 host-visible，否则 16 MiB 的“设备本地”暂存块会整体掉进系统内存。单独抽出来是为了
      * 让内存选择逻辑能单测。
      */
-    static boolean hostVisibleMemory(int usage, boolean directWrites, boolean unifiedMemory) {
+    static boolean hostVisibleMemory(int usage, boolean directWrites, boolean unifiedMemory,
+                                     boolean forceIndirectExpand) {
         return (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_MAP_WRITE)) != 0
+                || (forceIndirectExpand && (usage & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
+                        && (usage & ~DIRECT_INDIRECT_USAGES) == 0)
                 || (directWrites && unifiedMemory && (usage & GpuBuffer.USAGE_UNIFORM) != 0
                         && (usage & ~DIRECT_UNIFORM_USAGES) == 0);
     }

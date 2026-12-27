@@ -2158,22 +2158,42 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         // 这里试过"合并首尾相接的记录"：带 Sodium 时 m=0.0，vanilla 时候选对数 a=0.0，两种批处理都
         // 不相邻——vanilla 每条记录都有自己的 vertexOffset（不同区块的顶点基址），Sodium 的布局也不相接。
         // 所以这条命令数优化在两种上游批处理下都不成立，别再重试。
+        int expanded = 0;
+        int skipped = 0;
+        int maxIndexCount = 0;
+        int maxInstances = 0;
+        int maxFirstIndex = Integer.MIN_VALUE;
+        int maxVertexOffset = Integer.MIN_VALUE;
         for (int draw = 0; draw < count; draw++) {
             long command = base + (long) draw * VkDrawIndexedIndirectCommand.SIZEOF;
             int indexCount = MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.INDEXCOUNT);
             int instances = MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.INSTANCECOUNT);
             if (drawsNothing(indexCount, instances)) {
                 LavaFlowFrameStats.indirectSkipped(1);
+                skipped++;
                 continue;
             }
+            int firstIndex = MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.FIRSTINDEX);
+            int vertexOffset = MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.VERTEXOFFSET);
+            maxIndexCount = Math.max(maxIndexCount, indexCount);
+            maxInstances = Math.max(maxInstances, instances);
+            maxFirstIndex = Math.max(maxFirstIndex, firstIndex);
+            maxVertexOffset = Math.max(maxVertexOffset, vertexOffset);
+            expanded++;
             long vertices = verticesOf(indexCount, instances);
             maybeSplitForGeometryBudget(vertices);
-            vkCmdDrawIndexed(commandBuffer, indexCount, instances,
-                    MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.FIRSTINDEX),
-                    MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.VERTEXOFFSET),
+            vkCmdDrawIndexed(commandBuffer, indexCount, instances, firstIndex, vertexOffset,
                     MemoryUtil.memGetInt(command + VkDrawIndexedIndirectCommand.FIRSTINSTANCE));
             noteDrawVertices(vertices);
             LavaFlowFrameStats.indirectExpanded(1);
+        }
+        if (LavaFlowLog.TRACE_INDIRECT) {
+            System.err.println("[lavaflow:indirect-params] indexed pass=\"" + passLabel()
+                    + "\" buf=" + Long.toHexString(parameters.handle()) + " off=" + buffer.offset()
+                    + " count=" + count + " expanded=" + expanded + " skipped=" + skipped
+                    + " maxIndexCount=" + maxIndexCount + " maxInstances=" + maxInstances
+                    + " maxFirstIndex=" + maxFirstIndex + " maxVertexOffset=" + maxVertexOffset);
+            System.err.flush();
         }
     }
 
@@ -2285,21 +2305,41 @@ final class LavaFlowRenderPass implements RenderPassBackend {
             LavaFlowFrameStats.indirectSplit(count);
             return;
         }
+        int expanded = 0;
+        int skipped = 0;
+        int maxVertexCount = 0;
+        int maxInstances = 0;
+        int maxFirstVertex = Integer.MIN_VALUE;
+        int maxFirstInstance = Integer.MIN_VALUE;
         for (int draw = 0; draw < count; draw++) {
             long command = base + (long) draw * VkDrawIndirectCommand.SIZEOF;
             int vertexCount = MemoryUtil.memGetInt(command + VkDrawIndirectCommand.VERTEXCOUNT);
             int instances = MemoryUtil.memGetInt(command + VkDrawIndirectCommand.INSTANCECOUNT);
             if (drawsNothing(vertexCount, instances)) {
                 LavaFlowFrameStats.indirectSkipped(1);
+                skipped++;
                 continue;
             }
+            int firstVertex = MemoryUtil.memGetInt(command + VkDrawIndirectCommand.FIRSTVERTEX);
+            int firstInstance = MemoryUtil.memGetInt(command + VkDrawIndirectCommand.FIRSTINSTANCE);
+            maxVertexCount = Math.max(maxVertexCount, vertexCount);
+            maxInstances = Math.max(maxInstances, instances);
+            maxFirstVertex = Math.max(maxFirstVertex, firstVertex);
+            maxFirstInstance = Math.max(maxFirstInstance, firstInstance);
+            expanded++;
             long vertices = verticesOf(vertexCount, instances);
             maybeSplitForGeometryBudget(vertices);
-            vkCmdDraw(encoder.commandBuffer(), vertexCount, instances,
-                    MemoryUtil.memGetInt(command + VkDrawIndirectCommand.FIRSTVERTEX),
-                    MemoryUtil.memGetInt(command + VkDrawIndirectCommand.FIRSTINSTANCE));
+            vkCmdDraw(encoder.commandBuffer(), vertexCount, instances, firstVertex, firstInstance);
             noteDrawVertices(vertices);
             LavaFlowFrameStats.indirectExpanded(1);
+        }
+        if (LavaFlowLog.TRACE_INDIRECT) {
+            System.err.println("[lavaflow:indirect-params] non-indexed pass=\"" + passLabel()
+                    + "\" buf=" + Long.toHexString(parameters.handle()) + " off=" + buffer.offset()
+                    + " count=" + count + " expanded=" + expanded + " skipped=" + skipped
+                    + " maxVertexCount=" + maxVertexCount + " maxInstances=" + maxInstances
+                    + " maxFirstVertex=" + maxFirstVertex + " maxFirstInstance=" + maxFirstInstance);
+            System.err.flush();
         }
     }
 
