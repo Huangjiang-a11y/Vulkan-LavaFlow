@@ -96,11 +96,13 @@ final class LavaFlowSync {
     }
 
     /**
-     * 诊断开关：把纯间接参数缓冲分配成 host-visible，并把 {@code writeToBuffer} 直接写进它的
+     * 强制开关：把纯间接参数缓冲分配成 host-visible，并把 {@code writeToBuffer} 直接写进它的
      * 常驻映射，于是 {@code drawIndexedIndirect} 能在 CPU 上读出参数、展开成普通绘制。
      *
-     * <p>只在缓冲用途位只含 {@code INDIRECT_PARAMETERS} 与拷贝位时生效；transient 块那种带
-     * VERTEX/INDEX/UNIFORM 的复合用途缓冲不能因为含间接位整块掉进系统内存。
+     * <p>UMA 设备上这已经是默认行为（见 {@link LavaFlowGpuBuffer#hostVisibleMemory}）：主机读不到
+     * 间接顶点数时 maxPassVertices 的几何预算看不到这批绘制，Mali 上仍会单通道塞爆。这个属性保留
+     * 给非 UMA 设备或 UMA 上 directWrites 关闭时强制开启做对照；只对用途位只含
+     * {@code INDIRECT_PARAMETERS} 与拷贝位的缓冲生效，复合用途块仍留在 device-local。
      */
     static final boolean FORCE_INDIRECT_EXPAND = Boolean.getBoolean("lavaflow.forceIndirectExpand");
 

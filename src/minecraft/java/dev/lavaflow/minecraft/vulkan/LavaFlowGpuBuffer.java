@@ -152,21 +152,31 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     private static final int DIRECT_INDIRECT_USAGES = GpuBuffer.USAGE_INDIRECT_PARAMETERS
             | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC;
 
+    static boolean pureIndirectParameters(int usage) {
+        return (usage & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
+                && (usage & ~DIRECT_INDIRECT_USAGES) == 0;
+    }
+
     /**
      * 是否分配在 HOST_VISIBLE | HOST_COHERENT 内存里。映射型 buffer 一直如此；directWrites 打开且
-     * 设备是统一内存（unifiedMemory）时，只给纯 uniform 缓冲（Minecraft 的 GlobalSettingsUniform /
-     * ProjectionMatrixBuffer，usage 为 UNIFORM|COPY_DST）也走这条路，好让 writeToBuffer 直接
-     * memcpy 进常驻映射（见 LavaFlowCommandEncoder.writeToBuffer）。非 UMA 独立显卡上 uniform 留在
-     * device-local，避免 GPU 每次通过总线读系统内存。带 USAGE_UNIFORM 的复合用途缓冲（例如
-     * LavaFlowTransientMemory 的 ALL_GPU_USAGES 块，还含 VERTEX/INDEX/INDIRECT 等位）不能顺手
-     * 改成 host-visible，否则 16 MiB 的“设备本地”暂存块会整体掉进系统内存。单独抽出来是为了
-     * 让内存选择逻辑能单测。
+     * 设备是统一内存（unifiedMemory）时，纯 uniform 缓冲（Minecraft 的 GlobalSettingsUniform /
+     * ProjectionMatrixBuffer，usage 为 UNIFORM|COPY_DST）和纯间接参数缓冲（usage 为
+     * INDIRECT_PARAMETERS|COPY_DST）也走这条路，好让 writeToBuffer 直接 memcpy 进常驻映射。
+     * uniform 是为了省掉每帧的 staging 拷贝；间接参数还必须让 drawIndexedIndirect 能在 CPU 上
+     * 读出顶点数并展开，否则 maxPassVertices 的几何预算看不到 indirect 几何，真机仍会在单通道
+     * 里塞下整批间接绘制而 VK_ERROR_DEVICE_LOST。
+     *
+     * <p>非 UMA 独立显卡上这两类缓冲留在 device-local，避免 GPU 每次通过总线读系统内存；
+     * -Dlavaflow.forceIndirectExpand=true 可强制纯间接参数缓冲走 host-visible 做对照。带
+     * USAGE_UNIFORM 或 VERTEX/INDEX 的复合用途缓冲（例如 LavaFlowTransientMemory 的
+     * ALL_GPU_USAGES 块）不能顺手改成 host-visible，否则 16 MiB 的“设备本地”暂存块会整体掉进
+     * 系统内存。单独抽出来是为了让内存选择逻辑能单测。
      */
     static boolean hostVisibleMemory(int usage, boolean directWrites, boolean unifiedMemory,
                                      boolean forceIndirectExpand) {
+        boolean pureIndirect = pureIndirectParameters(usage);
         return (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_MAP_WRITE)) != 0
-                || (forceIndirectExpand && (usage & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
-                        && (usage & ~DIRECT_INDIRECT_USAGES) == 0)
+                || (pureIndirect && (forceIndirectExpand || (directWrites && unifiedMemory)))
                 || (directWrites && unifiedMemory && (usage & GpuBuffer.USAGE_UNIFORM) != 0
                         && (usage & ~DIRECT_UNIFORM_USAGES) == 0);
     }

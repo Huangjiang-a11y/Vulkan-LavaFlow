@@ -43,7 +43,7 @@ class MappedMemoryCoherenceTest {
     private static final int ODD_LENGTH = 1234;
 
     @Test
-    void hostVisibleMemoryCoversMappedBuffersAndOptInUniformBuffersOnly() {
+    void hostVisibleMemoryCoversMappedBuffersUmaResourcesAndPureIndirectParameters() {
         int uniform = GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST;
         assertTrue(LavaFlowGpuBuffer.hostVisibleMemory(uniform, true, true, false),
                 "directWrites 打开且是统一内存时 uniform 缓冲要进 host-visible 内存，否则 writeToBuffer 直写永远不命中");
@@ -56,7 +56,7 @@ class MappedMemoryCoherenceTest {
                 "映射型缓冲不依赖开关和 UMA 判据，必须一直是 host-visible");
         assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(
                         GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, true, true, false),
-                "顶点/索引这类设备本地缓冲不能被顺手改成 host-visible，只有 uniform 是实验目标");
+                "顶点/索引这类设备本地缓冲不能被顺手改成 host-visible，host-visible 只针对映射/纯 uniform/纯间接参数");
         int allGpuUsages = GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC
                 | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_UNIFORM
                 | GpuBuffer.USAGE_UNIFORM_TEXEL_BUFFER | GpuBuffer.USAGE_INDIRECT_PARAMETERS;
@@ -68,14 +68,27 @@ class MappedMemoryCoherenceTest {
                 "纯 uniform 用途（带拷贝位）在 UMA 上仍要进 host-visible，保持直写命中");
 
         int indirect = GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_COPY_DST;
-        assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(indirect, true, true, false),
-                "forceIndirectExpand 没开时纯间接参数缓冲必须留在 device-local，默认路径不能改变内存类型");
+        assertTrue(LavaFlowGpuBuffer.hostVisibleMemory(indirect, true, true, false),
+                "UMA 上 directWrites 打开时纯间接参数缓冲必须默认进 host-visible，否则 CPU 读不到参数、"
+                        + "几何预算看不到间接绘制，单通道仍会塞爆");
+        assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(indirect, true, false, false),
+                "非 UMA 设备默认仍把纯间接参数缓冲留在 device-local，不能改变独立显卡的默认内存路径");
+        assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(indirect, false, true, false),
+                "directWrites 关闭时纯间接参数缓冲仍走 device-local + staging 拷贝");
+        assertTrue(LavaFlowGpuBuffer.hostVisibleMemory(indirect, true, false, true),
+                "forceIndirectExpand 在非 UMA 上也要强制纯间接参数缓冲进 host-visible，保持对照开关有效");
         assertTrue(LavaFlowGpuBuffer.hostVisibleMemory(indirect, true, true, true),
-                "forceIndirectExpand 开启时纯间接参数缓冲要进 host-visible，否则 writeToBuffer 直写与 CPU 展开永远不命中");
+                "forceIndirectExpand 在 UMA 上也必须保持纯间接参数缓冲 host-visible");
+        assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(
+                        GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        true, true, false),
+                "间接参数带 VERTEX 的复合用途缓冲即使在 UMA 默认路径下也必须留在 device-local");
         assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(
                         GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
                         true, true, true),
                 "间接参数带 VERTEX 的复合用途缓冲即使在 forceIndirectExpand 下也必须留在 device-local");
+        assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(allGpuUsages, true, true, false),
+                "transient 的 ALL_GPU_USAGES 块含间接参数位，不能因为 UMA 默认路径整块掉进系统内存");
         assertFalse(LavaFlowGpuBuffer.hostVisibleMemory(allGpuUsages, true, true, true),
                 "transient 的 ALL_GPU_USAGES 块含间接参数位，不能因为 forceIndirectExpand 整块掉进系统内存");
     }
@@ -145,7 +158,7 @@ class MappedMemoryCoherenceTest {
     }
 
     @Test
-    void forceIndirectExpandMakesPureParameterBuffersHostReadable() throws Exception {
+    void pureIndirectParameterBuffersAreHostReadableByDefaultOnUmaAndCompositeStaysLocal() throws Exception {
         assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
         Map<String, String> saved = setSwitches(Map.of("lavaflow.validation", "true"));
         LavaFlowDevice device = null;
@@ -162,7 +175,10 @@ class MappedMemoryCoherenceTest {
             on = new LavaFlowGpuBuffer(device, indirect, 64, true);
             composite = new LavaFlowGpuBuffer(device, indirect | GpuBuffer.USAGE_VERTEX, 64, true);
 
-            assertFalse(off.hostVisible(), "开关没开时纯间接参数缓冲应留在 device-local");
+            boolean expectDefault = LavaFlowSync.DIRECT_WRITES && context.unifiedMemory();
+            assertEquals(expectDefault, off.hostVisible(),
+                    "默认路径：UMA 上纯间接参数缓冲必须 host-visible，非 UMA 上必须留在 device-local"
+                            + "（unifiedMemory=" + context.unifiedMemory() + "）");
             assertTrue(on.hostVisible(), "forceIndirectExpand 开启时纯间接参数缓冲必须分配 host-visible");
             assertFalse(composite.hostVisible(), "带 VERTEX 用途位的复合缓冲即使开关打开也必须留在 device-local");
 
@@ -174,14 +190,15 @@ class MappedMemoryCoherenceTest {
 
             ByteBuffer source = ByteBuffer.allocateDirect(8);
             for (int i = 0; i < 8; i++) source.put(i, (byte) (0x30 + i));
-            assertTrue(on.writeMappedIfAvailable(0, source),
-                    "host-visible 的间接参数缓冲必须能走直写映射，否则 forceIndirectExpand 不会生效");
-            assertTrue(on.hostAuthoritative(), "直写后宿主副本必须是权威来源，绘制时才会读 CPU 参数展开");
-            assertTrue(LavaFlowGpuBuffer.canReadParameters(on.mappedPhysicalBase, on.hostVisible()),
+            LavaFlowGpuBuffer readable = off.hostVisible() ? off : on;
+            assertTrue(readable.writeMappedIfAvailable(0, source),
+                    "host-visible 的间接参数缓冲必须能走直写映射，否则 CPU 展开与几何预算都不会命中");
+            assertTrue(readable.hostAuthoritative(), "直写后宿主副本必须是权威来源，绘制时才会读 CPU 参数展开");
+            assertTrue(LavaFlowGpuBuffer.canReadParameters(readable.mappedPhysicalBase, readable.hostVisible()),
                     "直写后应当能读回参数缓冲");
 
             ByteBuffer readBack = ByteBuffer.allocateDirect(8);
-            assertTrue(on.tryReadBack(0, 8, MemoryUtil.memAddress(readBack)), "tryReadBack 应能从映射读回参数");
+            assertTrue(readable.tryReadBack(0, 8, MemoryUtil.memAddress(readBack)), "tryReadBack 应能从映射读回参数");
             for (int i = 0; i < 8; i++) {
                 assertEquals((byte) (0x30 + i), readBack.get(i), "读回的间接参数第 " + i + " 字节不一致");
             }

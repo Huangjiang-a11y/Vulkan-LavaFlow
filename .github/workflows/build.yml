@@ -238,8 +238,11 @@ jobs:
         run: |
           report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.LavaFlowPassSplitTest.xml
           test -f "$report" || { echo "::error::$report is missing"; exit 1; }
-          grep -q 'testcase name="onlyAFirstDrawThatCannotAvoidItSplitsThePass' "$report" \
-            || { echo "::error::onlyAFirstDrawThatCannotAvoidItSplitsThePass did not run"; exit 1; }
+          for method in onlyAFirstDrawThatCannotAvoidItSplitsThePass \
+                        geometryBudgetSplitsIndirectDrawsWhoseParametersAreHostReadable; do
+            grep -q "testcase name=\"$method" "$report" \
+              || { echo "::error::$method did not run"; exit 1; }
+          done
           grep -q 'skipped="0"' "$report" \
             || { echo "::error::the pass split test skipped something"; exit 1; }
           grep -q 'failures="0"' "$report" \
@@ -285,14 +288,14 @@ jobs:
           echo "GPU timing test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
       # MappedMemoryCoherenceTest 的两条设备用例同样需要显示服务器和验证层；跳过也是绿的，
-      # 所以这里指名断言它们跑过，尤其是 forceIndirectExpand 的正负对照。
+      # 所以这里指名断言它们跑过，尤其是纯间接参数缓冲默认 host-visible 的正负对照。
       - name: Assert the mapped memory coherence test ran rather than skipped
         run: |
           report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.MappedMemoryCoherenceTest.xml
           test -f "$report" || { echo "::error::$report is missing"; exit 1; }
-          for method in hostVisibleMemoryCoversMappedBuffersAndOptInUniformBuffersOnly \
+          for method in hostVisibleMemoryCoversMappedBuffersUmaResourcesAndPureIndirectParameters \
                         mappedBuffersComeFromCoherentMemoryAndSurviveAWrite \
-                        forceIndirectExpandMakesPureParameterBuffersHostReadable; do
+                        pureIndirectParameterBuffersAreHostReadableByDefaultOnUmaAndCompositeStaysLocal; do
             grep -q "testcase name=\"$method" "$report" \
               || { echo "::error::$method did not run"; exit 1; }
           done

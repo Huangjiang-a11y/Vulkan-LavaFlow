@@ -192,7 +192,7 @@ public final class LavaFlowLog {
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并候选/原因"},
             {"minimalExtensions", "lavaflow.minimalExtensions", "最少扩展(仅当前版本核心)"},
             {"traceIndirect", "lavaflow.traceIndirect", "间接参数写入/绘制跟踪"},
-            {"forceIndirectExpand", "lavaflow.forceIndirectExpand", "间接参数直写并CPU展开"},
+            {"forceIndirectExpand", "lavaflow.forceIndirectExpand", "强制间接参数直写并CPU展开(非UMA/非默认)"},
             {"forceIndirectSplit", "lavaflow.forceIndirectSplit", "间接参数逐条DRAW_INDIRECT"},
         };
         StringBuilder line = new StringBuilder("[lavaflow:config] ");

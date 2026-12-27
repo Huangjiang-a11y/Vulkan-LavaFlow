@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
@@ -23,6 +24,7 @@ import org.joml.Vector4f;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -295,6 +297,152 @@ class LavaFlowPassSplitTest {
                     () -> "几何预算拆通道路径（含回收全程）产生了验证层告警： "
                             + context.validationMessages());
         } finally {
+            if (pipeline != null) pipeline.close();
+            if (sampler != null) sampler.close();
+            if (sampledView != null) sampledView.close();
+            if (colorView != null) colorView.close();
+            if (depthView != null) depthView.close();
+            if (sampled != null) sampled.close();
+            if (color != null) color.close();
+            if (depth != null) depth.close();
+            if (device != null) {
+                device.completePending();
+                device.close();
+            }
+            restore(saved);
+            SDL_Quit();
+        }
+    }
+
+    /**
+     * 间接绘制的几何预算正负对照：纯间接参数缓冲走 host-visible 直写后，drawIndexedIndirect 能在
+     * CPU 上读出每条的顶点数。预算 7 时三笔各 3 顶点的间接绘制在前两笔累计 6、第三笔进来前拆一次；
+     * 阈值调到 1000 时同样三笔一次不拆。负面对照挡住“看不见间接顶点就永远不拆”的回归。
+     */
+    @Test
+    void geometryBudgetSplitsIndirectDrawsWhoseParametersAreHostReadable() throws Exception {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assertTrue(LavaFlowFrameStats.enabled(),
+                "计数由 -Dlavaflow.frameStats=true 门控，关着时恒为 0，这条断言会空过；"
+                        + "属性只能设在 minecraftTest 任务上（见 build.gradle.kts）");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.validation", "true",
+                "lavaflow.maxPassVertices", "7"));
+        LavaFlowDevice device = null;
+        LavaFlowGpuTexture color = null;
+        LavaFlowGpuTexture depth = null;
+        LavaFlowGpuTexture sampled = null;
+        LavaFlowGpuSampler sampler = null;
+        LavaFlowRenderPipeline pipeline = null;
+        GpuTextureView colorView = null;
+        GpuTextureView depthView = null;
+        GpuTextureView sampledView = null;
+        GpuBuffer indices = null;
+        LavaFlowGpuBuffer indirect = null;
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+            device = new LavaFlowDevice();
+            LavaFlowVulkanContext context = device.context();
+            CommandEncoderBackend encoder = device.createCommandEncoder();
+            color = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "indirect budget test color",
+                    GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            depth = new LavaFlowGpuTexture(device, ATTACHMENT_USAGE, "indirect budget test depth",
+                    GpuFormat.D32_FLOAT, SIZE, SIZE, 1, 1);
+            sampled = new LavaFlowGpuTexture(device, GpuTexture.USAGE_TEXTURE_BINDING,
+                    "indirect budget test sampled", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
+            sampledView = device.createTextureView(sampled, 0, 1);
+            sampler = (LavaFlowGpuSampler) device.createSampler(
+                    AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+                    FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty());
+            pipeline = (LavaFlowRenderPipeline) device.compilePipeline(createInfo()).finishCompile();
+            colorView = device.createTextureView(color, 0, 1);
+            depthView = device.createTextureView(depth, 0, 1);
+            indices = device.createBuffer(() -> "indirect budget test indices", GpuBuffer.USAGE_INDEX, 64);
+            int indirectUsage = GpuBuffer.USAGE_INDIRECT_PARAMETERS | GpuBuffer.USAGE_COPY_DST;
+            // 显式 force=true：本用例固定覆盖“参数主机可读”的路径，不依赖 CI 设备是否 UMA；
+            // UMA 默认路径由 MappedMemoryCoherenceTest 单独正负对照。
+            indirect = new LavaFlowGpuBuffer(device, indirectUsage, 3 * 20, true);
+            ByteBuffer commands = ByteBuffer.allocateDirect(3 * 20).order(ByteOrder.nativeOrder());
+            for (int i = 0; i < 3; i++) {
+                commands.putInt(3).putInt(1).putInt(0).putInt(0).putInt(0);
+            }
+            commands.flip();
+            encoder.writeToBuffer(indirect.slice(0, 3 * 20), commands);
+            assertTrue(indirect.hostAuthoritative(),
+                    "纯间接参数直写成功后主机副本必须是权威来源，否则 CPU 读不到顶点数");
+
+            RenderPassLayout passLayout = RenderPassLayout.simple("lavaflow test",
+                    GpuFormat.RGBA8_UNORM, 1, GpuFormat.D32_FLOAT);
+            RenderPass.RenderArea area = new RenderPass.RenderArea(0, 0, SIZE, SIZE);
+            RenderPassDescriptor.Builder positiveBuilder = RenderPassDescriptor.builder(
+                    () -> "indirect geometry budget positive", passLayout);
+            positiveBuilder.withAttachment(colorView, new Vector4f(0, 0, 0, 1));
+            positiveBuilder.withAttachment(depthView, 1.0f);
+            RenderPassBackend pass = encoder.createRenderPass(positiveBuilder.build(area));
+            pass.setPipeline(pipeline);
+            pass.setUniform(0, new TextureViewAndSampler(sampledView, sampler));
+            pass.setIndexBuffer(indices, IndexType.INT);
+
+            long splitsBefore = LavaFlowFrameStats.passSplitsTotal();
+            long geometryBefore = LavaFlowFrameStats.passGeometrySplitsTotal();
+            long verticesBefore = LavaFlowFrameStats.passVerticesTotal();
+            for (int i = 0; i < 3; i++) {
+                pass.drawIndexedIndirect(indirect.slice(i * 20L, 20), 1);
+            }
+            assertEquals(1, LavaFlowFrameStats.passSplitsTotal() - splitsBefore,
+                    "三笔各 3 顶点的间接绘制：前两笔 6 未超 7，第三笔前必须拆一次");
+            assertEquals(1, LavaFlowFrameStats.passGeometrySplitsTotal() - geometryBefore,
+                    "间接绘制的拆通道也要记在几何预算账上");
+            encoder.submitRenderPass();
+            assertEquals(9, LavaFlowFrameStats.passVerticesTotal() - verticesBefore,
+                    "间接绘制的顶点数要按 indexCount×instanceCount 入账");
+
+            System.setProperty("lavaflow.maxPassVertices", "1000");
+            RenderPassDescriptor.Builder negativeBuilder = RenderPassDescriptor.builder(
+                    () -> "indirect geometry budget negative", passLayout);
+            negativeBuilder.withAttachment(colorView, new Vector4f(0, 0, 0, 1));
+            negativeBuilder.withAttachment(depthView, 1.0f);
+            RenderPassBackend control = encoder.createRenderPass(negativeBuilder.build(area));
+            control.setPipeline(pipeline);
+            control.setUniform(0, new TextureViewAndSampler(sampledView, sampler));
+            control.setIndexBuffer(indices, IndexType.INT);
+            long controlSplitsBefore = LavaFlowFrameStats.passSplitsTotal();
+            long controlGeometryBefore = LavaFlowFrameStats.passGeometrySplitsTotal();
+            long controlVerticesBefore = LavaFlowFrameStats.passVerticesTotal();
+            for (int i = 0; i < 3; i++) {
+                control.drawIndexedIndirect(indirect.slice(i * 20L, 20), 1);
+            }
+            assertEquals(0, LavaFlowFrameStats.passSplitsTotal() - controlSplitsBefore,
+                    "负面对照：9 顶点低于阈值 1000，不应拆通道");
+            assertEquals(0, LavaFlowFrameStats.passGeometrySplitsTotal() - controlGeometryBefore,
+                    "负面对照：几何预算计数也不应增加");
+            encoder.submitRenderPass();
+            assertEquals(9, LavaFlowFrameStats.passVerticesTotal() - controlVerticesBefore,
+                    "负面对照同样按 9 顶点入账");
+
+            device.completePending();
+            indirect.close(); indirect = null;
+            indices.close(); indices = null;
+            pipeline.close(); pipeline = null;
+            sampledView.close(); sampledView = null;
+            colorView.close(); colorView = null;
+            depthView.close(); depthView = null;
+            sampled.close(); sampled = null;
+            sampler.close(); sampler = null;
+            color.close(); color = null;
+            depth.close(); depth = null;
+            device.completePending();
+            device.close(); device = null;
+
+            assumeTrue(context.validationEnabled(),
+                    "验证层没装上：回收阶段没人看，这条断言没有意义，跳过（CI 指名断言会揪出跳过）");
+            assertTrue(context.validationMessages().isEmpty(),
+                    () -> "间接绘制几何预算拆通道路径（含回收全程）产生了验证层告警： "
+                            + context.validationMessages());
+        } finally {
+            if (indirect != null) indirect.close();
+            if (indices != null) indices.close();
             if (pipeline != null) pipeline.close();
             if (sampler != null) sampler.close();
             if (sampledView != null) sampledView.close();

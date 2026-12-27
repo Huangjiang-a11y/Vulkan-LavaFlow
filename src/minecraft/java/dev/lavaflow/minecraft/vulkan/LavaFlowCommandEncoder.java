@@ -1275,14 +1275,14 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     }
 
     /**
-     * {@code -Dlavaflow.forceIndirectExpand=true}：间接参数不走设备拷贝，直接写进它自己的常驻映射，
-     * 于是主机副本始终为准、绘制时可以在 CPU 上把参数读出来，全部展开成普通绘制。
+     * 纯间接参数缓冲（UMA 默认，或 {@code -Dlavaflow.forceIndirectExpand=true} 强制）：参数不走设备
+     * 拷贝，直接写进它自己的常驻映射，于是主机副本始终为准、绘制时可以在 CPU 上把参数读出来并展开。
      *
-     * <p>用途是判定，不是长期方案：26.4-snapshot-10 把地形改成 indirect 绘制之后，同一个 0.1.6 制品
-     * 在 snapshot-8 正常、到 snapshot-10 闪。打开这个开关，整帧里就不再有 DRAW_INDIRECT —— 画面要是
-     * 恢复正常，那闪就钉在这条路径上；要是照样闪，indirect 就被排除，方向得换。
+     * <p>这不是可选的性能优化：参数留在 device-local 时主机读不到，{@code drawIndexedIndirect}
+     * 只能把顶点数记成 unknown，maxPassVertices 的几何预算便完全看不到这批间接绘制。Mali 上单通道
+     * 塞下整批 ids 间接绘制会 VK_ERROR_DEVICE_LOST；只有 CPU 能读到参数，预算拆通道才起作用。
      */
-    private static final java.util.concurrent.atomic.AtomicBoolean FORCE_INDIRECT_EXPAND_REPORTED =
+    private static final java.util.concurrent.atomic.AtomicBoolean INDIRECT_EXPAND_REPORTED =
             new java.util.concurrent.atomic.AtomicBoolean();
 
     @Override public void writeToBuffer(GpuBufferSlice destination, ByteBuffer source) {
@@ -1300,15 +1300,14 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     + " renderPassOpen=" + renderPassOpen + " passBegun=" + passBegun);
             System.err.flush();
         }
-        if (LavaFlowSync.FORCE_INDIRECT_EXPAND
-                && destination.buffer() instanceof LavaFlowGpuBuffer params
-                && (params.usage() & GpuBuffer.USAGE_INDIRECT_PARAMETERS) != 0
+        if (destination.buffer() instanceof LavaFlowGpuBuffer params
+                && LavaFlowGpuBuffer.pureIndirectParameters(params.usage())
                 && directWriteReady(params)
                 && params.writeMappedIfAvailable(destination.offset(), source)) {
             // 字节已经落在 GPU 读的同一块内存里，主机副本为准；没有设备拷贝，也就没有要等的 TRANSFER。
             LavaFlowFrameStats.bufferUploaded(size);
             LavaFlowFrameStats.directWriteRecorded();
-            if (FORCE_INDIRECT_EXPAND_REPORTED.compareAndSet(false, true)) {
+            if (INDIRECT_EXPAND_REPORTED.compareAndSet(false, true)) {
                 System.err.println("[lavaflow:indirect-expand] direct-mapped indirect parameters active: buffer="
                         + Long.toHexString(params.handle()) + " size=" + params.size()
                         + " usage=" + params.usage() + " hostVisible=" + params.hostVisible());
