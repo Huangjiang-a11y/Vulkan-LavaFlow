@@ -851,7 +851,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             LOGGER.log(System.Logger.Level.INFO,
                     "LavaFlow device core features: drawIndirect={0}, multiDrawIndirect={1}, "
                             + "drawIndirectFirstInstance={2}, fillModeNonSolid={3}, wideLines={4}, depthClamp={5}",
-                    core.drawIndirect(), core.multiDrawIndirect(), core.drawIndirectFirstInstance(),
+                    true, core.multiDrawIndirect(), core.drawIndirectFirstInstance(),
                     core.fillModeNonSolid(), core.wideLines(), core.depthClamp());
             if (vulkan11 != null) {
                 LOGGER.log(System.Logger.Level.INFO,
@@ -895,7 +895,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     dynamicCore,
                     synchronization2,
                     core13,
-                    core.fillModeNonSolid(), core.drawIndirect(), core.multiDrawIndirect(),
+                    core.fillModeNonSolid(), true, core.multiDrawIndirect(),
                     core.drawIndirectFirstInstance(),
                     vertexAttributeDivisor,
                     Set.copyOf(extensions));
@@ -948,7 +948,6 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     .robustBufferAccess(supported.robustBufferAccess())
                     .samplerAnisotropy(supported.samplerAnisotropy())
                     .fillModeNonSolid(fillModeNonSolid)
-                    .drawIndirect(supported.drawIndirect())
                     .multiDrawIndirect(multiDrawIndirect);
             long featureChain = NULL;
             boolean wantDynamic = dynamicRendering && !forceLegacyRenderPass();
