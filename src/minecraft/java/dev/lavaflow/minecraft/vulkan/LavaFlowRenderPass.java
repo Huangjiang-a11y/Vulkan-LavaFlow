@@ -715,6 +715,10 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                 if (context.dynamicRendering()) cmdEndRendering(encoder.commandBuffer());
                 else vkCmdEndRenderPass(encoder.commandBuffer());
                 encoder.markPassEnded();
+                // 多子通道通道里排队的采样布局转换不能在通道内发，通道一结束就在这里补到通道外。
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    encoder.flushPendingBarriersInAtEnd(stack);
+                }
             }
             // 提交摘要：无论 frameStats 开没开都记进编码器的环形快照，设备丢失时打 stderr。
             encoder.notePassSubmitted(passLabel(), colorSlotCount(), seqDraws, seqVertices, seqUnknownIndirect);
@@ -799,11 +803,6 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     /** 这次真正建出来的 VkRenderPass 是否带多个子通道（附件缺视图退回单子通道时不算）。 */
     private boolean multiSubpass() {
         return layoutViews != null && descriptor.layout().subpasses().size() > 1;
-    }
-
-    /** 当前这次 begin 走的是不是动态渲染（多子通道/缺视图退回 legacy 时 renderPass 非零）。 */
-    boolean dynamicPass() {
-        return context.dynamicRendering() && renderPass == 0;
     }
 
     /**
@@ -1493,19 +1492,12 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         if (multiSubpass()) {
             if (MULTISUBPASS_SPLIT_REPORTED.compareAndSet(false, true)) {
                 System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
-                        LavaFlowLog.t("[split] 多子通道通道不拆，采样转换就地发出: ",
-                                "[split] multi-subpass pass not split; sampled transitions recorded in place: ")
+                        LavaFlowLog.t("[split] 多子通道通道不拆，采样转换推迟到通道末尾: ",
+                                "[split] multi-subpass pass not split; sampled transitions deferred to its end: ")
                                 + line);
             }
-            // 不能只入队：下一笔绘制入口才去 flush 的话，触发这次转换的当前绘制仍按旧布局采样。
-            // 立刻把屏障录在它前面（legacy 通道内允许图形阶段之间的转换，见 flushPendingBarriersIn）。
             for (LavaFlowGpuTexture texture : sampled) {
                 if (texture.effectiveLayout() != want) encoder.transitionTo(texture, want);
-            }
-            if (encoder.hasPendingBarriersIn()) {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    encoder.flushPendingBarriersIn(stack);
-                }
             }
             return;
         }

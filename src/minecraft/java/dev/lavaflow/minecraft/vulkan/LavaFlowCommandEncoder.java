@@ -1938,9 +1938,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     void flushPendingBarriersIn(MemoryStack stack) {
         if (pendingTransitionsIn.isEmpty() && pendingBufferWriteBarriersIn == 0) return;
 
-        // 只有真正的动态渲染通道不能录 pipeline barrier；多子通道通道在动态渲染设备上仍走 legacy。
-        if (insideBegunPass() && activeRenderPass != null && activeRenderPass.dynamicPass()) {
-            return; // Will be flushed at endPassNow()
+        // 通道内不能改图像布局（VUID-vkCmdPipelineBarrier-oldLayout-01181），legacy 和动态渲染都一样；
+        // 待发转换必须等通道真正结束后由 flushPendingBarriersInAtEnd / endPassNow 在通道外发出。
+        if (insideBegunPass()) {
+            return;
         }
 
         java.util.List<java.util.List<PendingTransition>> transGroups = new java.util.ArrayList<>();
