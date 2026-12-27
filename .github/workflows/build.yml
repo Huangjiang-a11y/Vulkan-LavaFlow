@@ -283,6 +283,24 @@ jobs:
             || { echo "::error::the GPU timing test failed"; exit 1; }
           echo "GPU timing test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
+      # MappedMemoryCoherenceTest 的两条设备用例同样需要显示服务器和验证层；跳过也是绿的，
+      # 所以这里指名断言它们跑过，尤其是 forceIndirectExpand 的正负对照。
+      - name: Assert the mapped memory coherence test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.MappedMemoryCoherenceTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          for method in hostVisibleMemoryCoversMappedBuffersAndOptInUniformBuffersOnly \
+                        mappedBuffersComeFromCoherentMemoryAndSurviveAWrite \
+                        forceIndirectExpandMakesPureParameterBuffersHostReadable; do
+            grep -q "testcase name=\"$method" "$report" \
+              || { echo "::error::$method did not run"; exit 1; }
+          done
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the mapped memory coherence test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the mapped memory coherence test failed"; exit 1; }
+          echo "mapped memory coherence test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
       # legacy framebuffer 的退役路径原先靠整表扫描，这条用例是它唯一的覆盖，而且同样在无显示
       # 服务器时跳过——跳过也是绿的，所以这里指名断言它跑过。它对反向索引的验证是拿旧实现先
       # 跑绿过的（见该提交的正文），这正是它那条负面对照站得住的原因。
