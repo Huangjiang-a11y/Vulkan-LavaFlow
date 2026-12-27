@@ -56,6 +56,8 @@ LavaFlow 是 Minecraft Blaze3D API 的实验性 **Vulkan 1.0+ 图形后端**：�
 -Dlavaflow.frameStats=true            五秒一次帧统计（fps / gpu / passes / merge）
 -Dlavaflow.passGpuTiming=true         每份通道的 GPU 时间
 -Dlavaflow.halfResBlur=true           开启半分辨率界面模糊（默认关闭；与其他模组注入冲突时自动退让）
+-Dlavaflow.fastWeather=true           开启雨天优化（默认关闭；直写雨柱顶点并按下面比例抽稀雨柱；与其他模组注入冲突时自动退让）
+-Dlavaflow.fastWeatherKeep=75         雨天优化保留的雨/雪柱百分比 0..100（缺省 75；100 为不抽稀、观感不变）
 -Dlavaflow.directWrites=false         关掉 uniform / map-write 直写，回退 staging 拷贝 + 屏障
 -Dlavaflow.forceVulkanVersion=1.2     强制实例声明的 Vulkan 版本（1.0～1.4，实际能力取它与设备版本的较低者）
 -Dlavaflow.minimalExtensions=true     只启用当前 Vulkan 版本的核心能力与必需的 surface/swapchain 扩展，禁用所有可选扩展

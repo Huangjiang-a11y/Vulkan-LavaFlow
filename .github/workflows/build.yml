@@ -202,6 +202,36 @@ jobs:
             || { echo "::error::the descriptor path test failed"; exit 1; }
           echo "descriptor path test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
+      # 雨天优化的逻辑测试与顶点对拍同样按方法名点名，防止被 assume 跳过或整类没跑却留绿。
+      - name: Assert the weather optimization tests ran rather than skipped
+        run: |
+          check_weather_report() {
+            cls="$1"; shift
+            report="build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.weather.$cls.xml"
+            test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+            for method in "$@"; do
+              grep -q "testcase name=\"$method" "$report" \
+                || { echo "::error::$cls.$method did not run"; exit 1; }
+            done
+            grep -q 'skipped="0"' "$report" \
+              || { echo "::error::$cls skipped something"; exit 1; }
+            grep -q 'failures="0"' "$report" \
+              || { echo "::error::$cls failed"; exit 1; }
+            echo "$cls ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+          }
+          check_weather_report LavaFlowWeatherTest \
+            switchDefaultsToOffAndAcceptsExplicitOnSpellings \
+            keepPercentParsingAndClamping \
+            keepColumnBoundariesAndUniformSampling \
+            conflictDetectsOtherModsTargetingWeatherRenderer
+          check_weather_report LavaFlowWeatherMixinPluginTest \
+            defaultOffReturnsNoMixinsAndDoesNotApply \
+            disablePropertyAlsoReturnsNoMixins \
+            enabledWithoutConflictReturnsWeatherMixin \
+            conflictWithWeatherRendererCancelsMixins
+          check_weather_report LavaFlowWeatherWriterTest \
+            particleLayoutIsSupported \
+            writesSameBytesAsVanillaBufferBuilderForRainAndSnow
 
       - name: Assert the per-pass GPU timing test ran rather than skipped
         run: |

@@ -230,6 +230,8 @@ public final class LavaFlowLog {
         }
         line.append("；半分辨率界面模糊(halfResBlur)=")
                 .append(dev.lavaflow.minecraft.blur.LavaFlowBlur.status());
+        line.append("；雨天优化(fastWeather)=")
+                .append(dev.lavaflow.minecraft.weather.LavaFlowWeather.status());
         LOGGER.log(System.Logger.Level.INFO, line.toString());
     }
 

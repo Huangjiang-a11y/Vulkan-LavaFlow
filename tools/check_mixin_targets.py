@@ -24,6 +24,7 @@ CONFIGS = [
     "src/minecraft/resources/lavaflow-debug.mixins.json",
     "src/minecraft/resources/lavaflow-sodium.mixins.json",
     "src/minecraft/resources/lavaflow-blur.mixins.json",
+    "src/minecraft/resources/lavaflow-weather.mixins.json",
 ]
 MIXIN_HEADER = re.compile(r"@Mixin\(\s*([A-Za-z0-9_.$]+)\s*\.class")
 TARGETS_ATTR = re.compile(r"@Mixin\(\s*targets\s*=\s*\"([^\"]+)\"")
@@ -31,16 +32,21 @@ MEMBER = re.compile(
     r"@(Inject|Redirect|ModifyArg|ModifyVariable|ModifyExpressionValue|WrapOperation|WrapWithCondition)"
     r"\(([^)]*)\)", re.S)
 METHOD_ATTR = re.compile(r"method\s*=\s*\"([^\"]+)\"")
-SHADOW_FIELD = re.compile(r"@Shadow[^\n]*\n\s*(?:@\w+[^\n]*\n\s*)*[^\n;]*?\b([A-Za-z_$][A-Za-z0-9_$]*)\s*;")
+SHADOW_FIELD = re.compile(
+    r"@Shadow[^\n]*\n\s*(?:@\w+[^\n]*\n\s*)*[^\n;]*?\b([A-Za-z_$][A-Za-z0-9_$]*)"
+    r"[ \t]*(?:=[^;\n]*)?;")
 ACCESSOR = re.compile(r"@(Accessor|Invoker)\(\s*(?:value\s*=\s*)?\"([^\"]+)\"")
 # The declaration that follows an @Accessor/@Invoker, used to see whether the mixin's own method is static.
 # A static target needs a static mixin method and the other way round; the wrong form compiles and then fails
 # when the mixin is applied, which is a startup error.
 ACCESSOR_DECL = re.compile(r"@(Accessor|Invoker)\(\s*(?:value\s*=\s*)?\"([^\"]+)\"\s*\)([^;]{0,200}?)[;)]")
 IMPORT = re.compile(r"^import\s+(?:static\s+)?([A-Za-z0-9_.$]+)\s*;", re.M)
-# 界面模糊的三个 mixin 由插件 getMixins() 动态返回（默认关闭/冲突时取消注入），不在 JSON 的 client 列表里。
+# 界面模糊/雨天优化的 mixin 由各自插件 getMixins() 动态返回（默认关闭/冲突时取消注入），不在 JSON 的 client 列表里。
 # 仍然从插件源码取出这份名单，让下面的目标解析检查覆盖它们。
-DYNAMIC_PLUGIN = "src/minecraft/java/dev/lavaflow/minecraft/blur/LavaFlowBlurMixinPlugin.java"
+DYNAMIC_PLUGINS = [
+    "src/minecraft/java/dev/lavaflow/minecraft/blur/LavaFlowBlurMixinPlugin.java",
+    "src/minecraft/java/dev/lavaflow/minecraft/weather/LavaFlowWeatherMixinPlugin.java",
+]
 PLUGIN_MIXINS = re.compile(r"\bMIXINS\s*=\s*List\.of\(([^)]*)\)", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
 
@@ -54,10 +60,11 @@ def config_names():
         for bucket in ("mixins", "client", "server"):
             for entry in cfg.get(bucket, []):
                 out.add(entry.split("$")[0])
-    if os.path.exists(DYNAMIC_PLUGIN):
-        match = PLUGIN_MIXINS.search(open(DYNAMIC_PLUGIN).read())
-        if match:
-            out.update(STRING_LITERAL.findall(match.group(1)))
+    for path in DYNAMIC_PLUGINS:
+        if os.path.exists(path):
+            match = PLUGIN_MIXINS.search(open(path).read())
+            if match:
+                out.update(STRING_LITERAL.findall(match.group(1)))
     return out
 
 
