@@ -1,0 +1,11 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "compatibilityLevel": "JAVA_25",
+  "package": "dev.lavaflow.minecraft.mixin",
+  "plugin": "dev.lavaflow.minecraft.weather.LavaFlowWeatherMixinPlugin",
+  "client": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
