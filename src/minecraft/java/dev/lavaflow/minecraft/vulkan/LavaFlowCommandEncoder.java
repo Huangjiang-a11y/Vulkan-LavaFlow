@@ -264,6 +264,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         LavaFlowDevice.SubmitBatch batch;
         long serial;
         boolean inFlight;
+        // Buffers this submission referenced when it was recorded; lets a direct write wait only on
+        // the submissions that can still be reading this particular buffer.
+        final it.unimi.dsi.fastutil.longs.LongOpenHashSet touchedAtSubmit =
+                new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
         // Passes timed in this slot's recording, in recording order; the labels are kept until the slot's
         // fence signals, because only then can the queries be read back.
         int timedPasses;
@@ -347,17 +351,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         if (destroyed) throw new IllegalStateException("LavaFlow command encoder is destroyed");
         slotIndex = index;
         slot = slots[index];
-        if (slot.inFlight) {
-            awaitFence(slot.fence, "vkWaitForFences(submit slot)");
-            check(vkResetFences(context.device(), slot.fence), "vkResetFences(submit slot)");
-            completedSerial = Math.max(completedSerial, slot.serial);
-            slot.inFlight = false;
-            device.completeSubmit(slot.batch);
-            slot.batch = null;
-            slot.frameStartTicks = -1;
-            readGpuTime(index);
-            readPassGpuTimes(index);
-        }
+        if (slot.inFlight) completeSlot(index, true);
         slot.transientMemory.recycle();
         LavaFlowFrameStats.transientUsage(slot.transientMemory.mappedBytes(),
                 slot.transientMemory.gpuBytes(), slot.transientMemory.mappedBlockCount(),
@@ -583,6 +577,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         slot.batch = device.detachSubmitBatch(transientMemory.retire());
         slot.serial = recordingSerial++;
         slot.inFlight = true;
+        slot.touchedAtSubmit.clear();
+        slot.touchedAtSubmit.addAll(touchedBuffersThisRecording);
         waitSemaphore = signalSemaphore = NULL;
         int submittedSlot = slotIndex;
         recordSubmitSummary();
@@ -590,6 +586,33 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         // 官方在提交后立刻 awaitSubmitCompletion(currentSubmitIndex - 2) 把在飞提交压住；这里是更
         // 强的一档：等这一次跑完再返回，于是"上一次提交里写的、下一次提交要读的"绝无重叠可能。
         if (LavaFlowSync.serializeSubmit()) awaitSlotCompletion(submittedSlot);
+    }
+
+    /** 回收一个已提交的槽：等它的 fence（wait=true）或调用方已确认 signaled，然后还资源、回读时间戳。 */
+    private void completeSlot(int index, boolean wait) {
+        SubmitSlot target = slots[index];
+        if (wait) awaitFence(target.fence, "vkWaitForFences(submit slot)");
+        check(vkResetFences(context.device(), target.fence), "vkResetFences(submit slot)");
+        completedSerial = Math.max(completedSerial, target.serial);
+        target.inFlight = false;
+        device.completeSubmit(target.batch);
+        target.batch = null;
+        target.frameStartTicks = -1;
+        readGpuTime(index);
+        readPassGpuTimes(index);
+    }
+
+    /** 非阻塞问一下这个槽的 fence：已 signaled 就当场回收并返回 true，仍在飞则返回 false。 */
+    private boolean completeSlotIfSignaled(int index) {
+        SubmitSlot target = slots[index];
+        int status = vkGetFenceStatus(context.device(), target.fence);
+        if (status == VK_NOT_READY) return false;
+        if (status != VK_SUCCESS) {
+            if (status == VK_ERROR_DEVICE_LOST) logDeviceLost("vkGetFenceStatus", target.serial);
+            check(status, "vkGetFenceStatus");
+        }
+        completeSlot(index, false);
+        return true;
     }
 
     /** 等某个提交槽真正跑完，并把它的资源交还给设备（与 prepareSlot 里复用槽时做的事一致）。 */
@@ -1346,11 +1369,20 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * uniform 缓冲不是 Minecraft 的环形缓冲，每帧重写同一块内存，不能像 MAP_WRITE 那样随时直写：
      * 有在飞提交时 GPU 可能还在读旧内容（跨帧 WAR），本帧已经录过使用它的命令时直写会改写
      * 更早命令看到的数据（帧内顺序）。任一条件成立就回落拷贝路径，由队列顺序和 WAR 屏障保证。
+     *
+     * <p>跨帧只按槽位看：一个在飞槽只有在本提交里真的引用过这块缓冲时才会挡路。挡路的槽先非阻塞
+     * 查一次 fence，已经 signaled 就当场回收（与 prepareSlot 复用槽同一套清理）；仍在 GPU 上才
+     * 回落拷贝。以前要求三个槽全部不在飞，三槽流水下直写几乎永远不命中。
      */
     private boolean directWriteReady(LavaFlowGpuBuffer target) {
         if ((target.usage() & GpuBuffer.USAGE_MAP_WRITE) != 0) return true;
-        if (touchedBuffersThisRecording.contains(target.handle())) return false;
-        for (SubmitSlot other : slots) if (other.inFlight) return false;
+        long handle = target.handle();
+        if (touchedBuffersThisRecording.contains(handle)) return false;
+        for (int i = 0; i < slots.length; i++) {
+            SubmitSlot other = slots[i];
+            if (!other.inFlight || !other.touchedAtSubmit.contains(handle)) continue;
+            if (!completeSlotIfSignaled(i)) return false;
+        }
         return true;
     }
 

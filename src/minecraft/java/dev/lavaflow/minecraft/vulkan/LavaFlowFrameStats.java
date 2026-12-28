@@ -677,6 +677,8 @@ public final class LavaFlowFrameStats {
     static long pipelineRebindsTotal() { return pipelineRebinds; }
     static long pipelineBindsRecordedTotal() { return pipelineBindsRecorded; }
     static long uniformChangesTotal() { return uniformChanges; }
+    /** 走 directWrites 直写的累计次数（测试用来判断某笔写入有没有命中）。 */
+    static long directWritesTotal() { return directWrites; }
     static long vertexBufferBindsTotal() { return vertexBufferBinds; }
 
     static long vertexBufferBindCallsTotal() { return vertexBufferBindCalls; }
