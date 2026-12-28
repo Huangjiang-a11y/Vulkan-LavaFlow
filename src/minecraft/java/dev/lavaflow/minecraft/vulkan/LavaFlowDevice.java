@@ -127,8 +127,16 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // 所以真机 F3 一直是 Multi-draw: Off，间接参数的 CPU 展开也就永远等不到多命令批次。
         // 要退回旧行为：-Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
-        DeviceFeatures features = new DeviceFeatures(false, multiDrawDirectInterleaved, false, true, true,
-                nonZeroFirstInstance, true);
+        // 照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
+        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。drawIndirect 是
+        // Vulkan 1.0 核心能力，恒为 true。26.2 没有间接地形路，无 multiDrawIndirectHasKnownIssues。
+        DeviceFeatures features = new DeviceFeatures(false, multiDrawDirectInterleaved, false,
+                context.multiDrawIndirect(), true, nonZeroFirstInstance, true);
+        LOGGER.log(System.Logger.Level.INFO,
+                "LavaFlow reports to Blaze3D: drawIndirect={0}, multiDrawIndirect={1}, "
+                        + "nonZeroFirstInstance={2}, multiDrawDirectInterleaved={3}, persistentMapping={4}",
+                features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
+                features.multiDrawDirectInterleaved(), features.persistentMapping());
         // 第一个提示位决定顶点上传走哪条路：MC 的 StagingBuffer.create 会连同 DeviceFeatures.persistentMapping
         // 一起读它，为真才选常驻映射的环形缓冲（memcpy 进环形缓冲 + 设备侧 copyToBuffer），为假则用 MC 自身的
         // CPU staging 缓冲。默认开（真机验收过：70 条 vertex upload copyToBuffer、writeToBuffer 零条），

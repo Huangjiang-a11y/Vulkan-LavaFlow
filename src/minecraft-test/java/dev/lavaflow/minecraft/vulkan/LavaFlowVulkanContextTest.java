@@ -95,6 +95,57 @@ class LavaFlowVulkanContextTest {
     }
 
     @Test
+    void reportedFeaturesMatchActualDeviceCapabilities() throws IOException {
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建窗口（本地可用 xvfb-run）");
+        long window = NULL;
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.baselineDevice", "true",
+                "java.awt.headless", "false"));
+        try {
+            LavaFlowTestSupport.ensureGlfw();
+            exposeVulkanLoaderToLwjgl();
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            window = glfwCreateWindow(320, 240, "LavaFlow feature report test", NULL, NULL);
+            assertNotEquals(NULL, window, "无法创建 GLFW 窗口");
+
+            // 负面对照：baselineDevice 关掉 multiDrawIndirect 时，报给 Blaze3D 的不能还是写死的 true。
+            LavaFlowDevice baseline = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = baseline.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features = baseline.getDeviceInfo().features();
+                assertFalse(context.multiDrawIndirect(), "baselineDevice 应关闭 multi-draw indirect");
+                assertFalse(features.multiDrawIndirect(),
+                        "设备没开 multiDrawIndirect 时不能向 Blaze3D 谎报 multiDrawIndirect=true");
+                assertTrue(features.drawIndirect(), "drawIndirect 是 Vulkan 1.0 核心能力，不能报 false");
+                assertEquals(context.drawIndirectFirstInstance(), features.nonZeroFirstInstance(),
+                        "nonZeroFirstInstance 应照设备真值上报");
+            } finally {
+                baseline.close();
+            }
+
+            // 正面对照：恢复真实能力后，上报值仍跟设备上下文一致。
+            System.clearProperty("lavaflow.baselineDevice");
+            LavaFlowDevice device = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = device.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features = device.getDeviceInfo().features();
+                assertEquals(context.multiDrawIndirect(), features.multiDrawIndirect(),
+                        "multiDrawIndirect 应照设备真值上报");
+                assertTrue(features.drawIndirect(), "drawIndirect 是 Vulkan 1.0 核心能力，不能报 false");
+                assertEquals(context.drawIndirectFirstInstance(), features.nonZeroFirstInstance(),
+                        "nonZeroFirstInstance 应照设备真值上报");
+            } finally {
+                device.close();
+            }
+        } finally {
+            if (window != NULL) glfwDestroyWindow(window);
+            restore(saved);
+        }
+    }
+
+    @Test
     void startsOnAForcedVulkan10Instance() throws IOException {
         assumeTrue(displayAvailable(), "需要显示服务器才能创建窗口（本地可用 xvfb-run）");
 
