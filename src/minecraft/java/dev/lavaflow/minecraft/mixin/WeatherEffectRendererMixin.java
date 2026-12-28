@@ -44,8 +44,6 @@ abstract class WeatherEffectRendererMixin {
     @Shadow private AbstractTexture snowTexture;
     @Shadow private PrimitiveTopology primitiveTopology;
     @Shadow private int indexCount;
-    @Shadow @Final private static final Identifier RAIN_LOCATION = null;
-    @Shadow @Final private static final Identifier SNOW_LOCATION = null;
 
     @Shadow private void uploadVertexBuffer(ByteBuffer byteBuffer) {}
 
@@ -85,8 +83,8 @@ abstract class WeatherEffectRendererMixin {
         primitiveTopology = PrimitiveTopology.QUADS;
         indexCount = vertexOffset / 4 * 6;
         RenderSystem.getSequentialBuffer(primitiveTopology).requestIndexCount(indexCount);
-        rainTexture = textureManager.getTexture(RAIN_LOCATION);
-        snowTexture = textureManager.getTexture(SNOW_LOCATION);
+        rainTexture = textureManager.getTexture(Identifier.withDefaultNamespace("textures/environment/rain.png"));
+        snowTexture = textureManager.getTexture(Identifier.withDefaultNamespace("textures/environment/snow.png"));
         ci.cancel();
     }
 
