@@ -133,8 +133,18 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // 所以真机 F3 一直是 Multi-draw: Off，间接参数的 CPU 展开也就永远等不到多命令批次。
         // 要退回旧行为：-Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
+        // 照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
+        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。drawIndirect 是
+        // Vulkan 1.0 核心能力，恒为 true。间接地形路另由下面的 multiDrawIndirectHasKnownIssues 拦住。
         DeviceFeatures features = new DeviceFeatures(context.fillModeNonSolid(), false, multiDrawDirectInterleaved,
-                false, true, true, nonZeroFirstInstance, true);
+                false, context.multiDrawIndirect(), true, nonZeroFirstInstance, true);
+        LOGGER.log(System.Logger.Level.INFO,
+                "LavaFlow reports to Blaze3D: drawIndirect={0}, multiDrawIndirect={1}, "
+                        + "nonZeroFirstInstance={2}, maxDrawIndirectDrawCount={3}, "
+                        + "multiDrawDirectInterleaved={4}, persistentMapping={5}",
+                features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
+                blazeLimits.maxDrawIndirectDrawCount(), features.multiDrawDirectInterleaved(),
+                features.persistentMapping());
         // 第一个提示位决定顶点上传走哪条路：StagingBuffer.create 会连同 DeviceFeatures.persistentMapping
         // 一起读它，为真才选常驻映射的环形缓冲；为假则 MC 用自身的 CPU staging 缓冲，每次上传都走
         // writeToBuffer——一次临时分配加一次设备侧拷贝。LavaFlow 的可映射内存是 HOST_COHERENT，理论上
