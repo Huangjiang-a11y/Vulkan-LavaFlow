@@ -104,12 +104,16 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         LOGGER.log(System.Logger.Level.INFO, "LavaFlow maxTextureSize=" + maxTex
                 + (forcedTex > 0 ? LavaFlowLog.t("（强制指定）", " (forced)") : "")
                 + "; device raw limits.maxImageDimension2D=" + physMaxTex);
-        // 照实上报设备的 limits.maxDrawIndirectCount：一就是一，零就是零，其他数就是其他数，
+        // 默认照实上报设备的 limits.maxDrawIndirectCount：一就是一，零就是零，其他数就是其他数，
         // 不按 multiDrawIndirect feature 开关改写成 0，也不把它抬到至少 1。
         // MC 选不选间接地形路看的是 上限>0 && nonZeroFirstInstance && !multiDrawIndirectHasKnownIssues，
-        // 所以没有原生 multiDrawIndirect 时由下面的 hint 拦下，而不是篡改上报的上限：
+        // 所以没有原生 multiDrawIndirect 且未开模拟时由下面的 hint 拦下：
         // 否则 MC 会走间接地形路，LavaFlow 得把参数缓冲读回 CPU 逐条展开成 vkCmdDrawIndexed。
-        int maxIndirectDraws = limits.maxDrawIndirectCount();
+        // 只有显式开启模拟时，上报值才固定为 255（后端仍用展开/拆分兜底，内部批量上限不变）。
+        int rawMaxIndirectDraws = limits.maxDrawIndirectCount();
+        boolean emulatedMultiDrawIndirect = context.emulatedMultiDrawIndirect();
+        int maxIndirectDraws = emulatedMultiDrawIndirect
+                ? LavaFlowVulkanContext.EMULATED_MULTI_DRAW_INDIRECT_MAX : rawMaxIndirectDraws;
         // 证据行：multiDrawIndirect 报 false 时并排打出设备自报的 limits.maxDrawIndirectCount。大于 1
         // 说明硬件层面允许一个间接命令带多条，只是驱动没把 feature 报成 true。
         LOGGER.log(System.Logger.Level.INFO,
@@ -133,11 +137,13 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // 所以真机 F3 一直是 Multi-draw: Off，间接参数的 CPU 展开也就永远等不到多命令批次。
         // 要退回旧行为：-Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
-        // 照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
-        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。drawIndirect 是
-        // Vulkan 1.0 核心能力，恒为 true。间接地形路另由下面的 multiDrawIndirectHasKnownIssues 拦住。
+        // 默认照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
+        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。只有显式打开
+        // -Dlavaflow.emulateMultiDrawIndirect=true 且设备无原生能力时，才上报 true 和固定上限 255，
+        // 由后端回读展开/逐条拆分兜底。drawIndirect 是 Vulkan 1.0 核心能力，恒为 true。
+        boolean reportedMultiDrawIndirect = context.reportedMultiDrawIndirect();
         DeviceFeatures features = new DeviceFeatures(context.fillModeNonSolid(), false, multiDrawDirectInterleaved,
-                false, context.multiDrawIndirect(), true, nonZeroFirstInstance, true);
+                false, reportedMultiDrawIndirect, true, nonZeroFirstInstance, true);
         LOGGER.log(System.Logger.Level.INFO,
                 "LavaFlow reports to Blaze3D: drawIndirect={0}, multiDrawIndirect={1}, "
                         + "nonZeroFirstInstance={2}, maxDrawIndirectDrawCount={3}, "
@@ -152,7 +158,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // -Dlavaflow.persistentStaging=true 是那次 A/B 的开关。
         // 第三位 isExplicitDepthRequired 保持 false：描述的"通道没有深度附件"正是 LavaFlow 的
         // 旧通道路径接受的形态；第四位 multiDrawIndirectHasKnownIssues 在设备没有原生
-        // multiDrawIndirect 时为 true，由它拦住间接地形路。
+        // multiDrawIndirect 且未开启模拟时为 true，由它拦住间接地形路。
         // 默认让 MC 走常驻映射的环形缓冲（快路）：只有这一位为 true 且 DeviceFeatures.persistentMapping
         // 也为 true，StagingBuffer 才会选它；否则每笔顶点上传都走 MC 自己的 CPU 暂存缓冲，一次临时分配
         // 加一次设备侧拷贝。26.4 曾因怀疑它与设备丢失有关而收回默认，后查明真凶是纹理视图缓存
@@ -161,7 +167,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // -Dlavaflow.persistentStaging=true 亦认（26.4 用的名字，显式置 true 即维持默认）。
         boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer")
                 || Boolean.getBoolean("lavaflow.persistentStaging");
-        boolean multiDrawIndirectHasKnownIssues = !context.multiDrawIndirect();
+        boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
             case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU -> DeviceType.DISCRETE;

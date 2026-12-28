@@ -146,6 +146,92 @@ class LavaFlowVulkanContextTest {
     }
 
     @Test
+    void emulatedMultiDrawIndirectReports255OnlyWithoutNativeCapability() throws IOException {
+        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.baselineDevice", "true",
+                "lavaflow.emulateMultiDrawIndirect", "false",
+                "lavaflow.forceNoMultiDrawIndirect", "false"));
+        try {
+            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            exposeVulkanLoaderToLwjgl();
+
+            // 负面对照一：开关关闭时不模拟，仍然照实报 false 和原始上限，hint 拦住间接地形路。
+            LavaFlowDevice defaultDevice = new LavaFlowDevice();
+            try {
+                LavaFlowVulkanContext context = defaultDevice.context();
+                var info = defaultDevice.getDeviceInfo();
+                assertFalse(context.emulatedMultiDrawIndirect(), "默认不应开启 multiDrawIndirect 模拟");
+                assertFalse(info.features().multiDrawIndirect(), "默认应照设备能力报 false");
+                assertEquals(context.properties().limits().maxDrawIndirectCount(),
+                        info.limits().maxDrawIndirectDrawCount(), "未开模拟时上限必须照实上报");
+                assertTrue(info.hintsAndWorkarounds().multiDrawIndirectHasKnownIssues(),
+                        "未开模拟时 hint 应拦住间接地形路");
+            } finally {
+                defaultDevice.close();
+            }
+
+            // 正面对照：无原生能力 + 模拟开启 -> 上报 true / 255，hint 放行，但内部原生位仍为 false。
+            System.setProperty("lavaflow.emulateMultiDrawIndirect", "true");
+            LavaFlowDevice emulatedDevice = new LavaFlowDevice();
+            try {
+                LavaFlowVulkanContext context = emulatedDevice.context();
+                var info = emulatedDevice.getDeviceInfo();
+                assertFalse(context.multiDrawIndirect(), "模拟不能把设备原生能力位装成 true");
+                assertTrue(context.emulatedMultiDrawIndirect(), "无原生能力时模拟应开启");
+                assertTrue(info.features().multiDrawIndirect(), "模拟开启后应上报 multiDrawIndirect=true");
+                assertEquals(LavaFlowVulkanContext.EMULATED_MULTI_DRAW_INDIRECT_MAX,
+                        info.limits().maxDrawIndirectDrawCount(), "模拟上报上限固定 255");
+                assertFalse(info.hintsAndWorkarounds().multiDrawIndirectHasKnownIssues(),
+                        "模拟开启后 hint 应放行间接地形路");
+                assertEquals(Math.max(1, context.properties().limits().maxDrawIndirectCount()),
+                        context.maxDrawIndirectCount(), "内部批量上限仍是设备真实值，不能被改成 255");
+            } finally {
+                emulatedDevice.close();
+            }
+
+            // 负面对照二：forceNoMultiDrawIndirect 显式关闭优先于模拟。
+            System.setProperty("lavaflow.forceNoMultiDrawIndirect", "true");
+            LavaFlowDevice forcedOff = new LavaFlowDevice();
+            try {
+                LavaFlowVulkanContext context = forcedOff.context();
+                var info = forcedOff.getDeviceInfo();
+                assertFalse(context.emulatedMultiDrawIndirect(), "forceNoMultiDrawIndirect 应压过模拟");
+                assertFalse(info.features().multiDrawIndirect(), "强制关闭时仍应上报 false");
+                assertEquals(context.properties().limits().maxDrawIndirectCount(),
+                        info.limits().maxDrawIndirectDrawCount(), "强制关闭时上限照实上报");
+                assertTrue(info.hintsAndWorkarounds().multiDrawIndirectHasKnownIssues(),
+                        "强制关闭时 hint 应拦住间接地形路");
+            } finally {
+                forcedOff.close();
+            }
+
+            // 原生可用时直接走原路径，模拟开关不改变上报值。
+            System.setProperty("lavaflow.baselineDevice", "false");
+            System.setProperty("lavaflow.forceNoMultiDrawIndirect", "false");
+            LavaFlowDevice nativeDevice = new LavaFlowDevice();
+            try {
+                LavaFlowVulkanContext context = nativeDevice.context();
+                var info = nativeDevice.getDeviceInfo();
+                if (context.multiDrawIndirect()) {
+                    assertFalse(context.emulatedMultiDrawIndirect(), "原生可用时不应启用模拟");
+                    assertEquals(context.properties().limits().maxDrawIndirectCount(),
+                            info.limits().maxDrawIndirectDrawCount(), "原生可用时上限照实上报");
+                } else {
+                    assertTrue(context.emulatedMultiDrawIndirect(), "无原生能力时模拟应生效");
+                    assertEquals(LavaFlowVulkanContext.EMULATED_MULTI_DRAW_INDIRECT_MAX,
+                            info.limits().maxDrawIndirectDrawCount(), "模拟上报上限固定 255");
+                }
+            } finally {
+                nativeDevice.close();
+            }
+        } finally {
+            SDL_Quit();
+            restore(saved);
+        }
+    }
+
+    @Test
     void startsOnAForcedVulkan10Instance() throws IOException {
         assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
 
