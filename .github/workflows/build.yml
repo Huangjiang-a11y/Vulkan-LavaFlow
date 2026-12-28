@@ -393,6 +393,19 @@ jobs:
             exit 1
           fi
 
+      # 直写流水判定同样需要显示服务器和验证层；跳过也是绿的，所以指名断言方法跑过。
+      - name: Assert the direct write pipeline test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.DirectWritePipelineTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          grep -q 'testcase name="inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer"' "$report" \
+            || { echo "::error::inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer did not run"; exit 1; }
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the direct write pipeline test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the direct write pipeline test failed"; exit 1; }
+          echo "direct write pipeline test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
       - name: Upload Fabric mod
         uses: actions/upload-artifact@v6
         with:
