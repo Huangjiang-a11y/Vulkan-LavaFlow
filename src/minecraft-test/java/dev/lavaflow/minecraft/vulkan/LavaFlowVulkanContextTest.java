@@ -146,6 +146,89 @@ class LavaFlowVulkanContextTest {
     }
 
     @Test
+    void emulatedMultiDrawIndirectReportsTrueOnlyWithoutNativeCapability() throws IOException {
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建窗口（本地可用 xvfb-run）");
+        long window = NULL;
+        Map<String, String> saved = setSwitches(Map.of(
+                "lavaflow.baselineDevice", "true",
+                "lavaflow.emulateMultiDrawIndirect", "false",
+                "lavaflow.forceNoMultiDrawIndirect", "false",
+                "java.awt.headless", "false"));
+        try {
+            LavaFlowTestSupport.ensureGlfw();
+            exposeVulkanLoaderToLwjgl();
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            window = glfwCreateWindow(320, 240, "LavaFlow emulated multi-draw test", NULL, NULL);
+            assertNotEquals(NULL, window, "无法创建 GLFW 窗口");
+
+            // 负面对照一：开关关闭时不模拟，仍然照实报 false。
+            LavaFlowDevice defaultDevice = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = defaultDevice.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features =
+                        defaultDevice.getDeviceInfo().features();
+                assertFalse(context.emulatedMultiDrawIndirect(), "默认不应开启 multiDrawIndirect 模拟");
+                assertFalse(context.reportedMultiDrawIndirect(), "默认上报值应等于原生能力（false）");
+                assertFalse(features.multiDrawIndirect(), "默认应照设备能力报 false");
+            } finally {
+                defaultDevice.close();
+            }
+
+            // 正面对照：无原生能力 + 模拟开启 -> 上报 true，但内部原生位仍为 false。
+            System.setProperty("lavaflow.emulateMultiDrawIndirect", "true");
+            LavaFlowDevice emulatedDevice = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = emulatedDevice.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features =
+                        emulatedDevice.getDeviceInfo().features();
+                assertFalse(context.multiDrawIndirect(), "模拟不能把设备原生能力位装成 true");
+                assertTrue(context.emulatedMultiDrawIndirect(), "无原生能力时模拟应开启");
+                assertTrue(context.reportedMultiDrawIndirect(), "模拟后上报值应为 true");
+                assertTrue(features.multiDrawIndirect(), "模拟开启后应上报 multiDrawIndirect=true");
+            } finally {
+                emulatedDevice.close();
+            }
+
+            // 负面对照二：forceNoMultiDrawIndirect 显式关闭优先于模拟。
+            System.setProperty("lavaflow.forceNoMultiDrawIndirect", "true");
+            LavaFlowDevice forcedOff = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = forcedOff.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features =
+                        forcedOff.getDeviceInfo().features();
+                assertFalse(context.emulatedMultiDrawIndirect(), "forceNoMultiDrawIndirect 应压过模拟");
+                assertFalse(features.multiDrawIndirect(), "强制关闭时仍应上报 false");
+            } finally {
+                forcedOff.close();
+            }
+
+            // 原生可用时直接走原路径，模拟开关不改变上报值。
+            System.setProperty("lavaflow.baselineDevice", "false");
+            System.setProperty("lavaflow.forceNoMultiDrawIndirect", "false");
+            LavaFlowDevice nativeDevice = new LavaFlowDevice(window, (id, type) -> null);
+            try {
+                LavaFlowVulkanContext context = nativeDevice.context();
+                com.mojang.blaze3d.systems.DeviceFeatures features =
+                        nativeDevice.getDeviceInfo().features();
+                if (context.multiDrawIndirect()) {
+                    assertFalse(context.emulatedMultiDrawIndirect(), "原生可用时不应启用模拟");
+                } else {
+                    assertTrue(context.emulatedMultiDrawIndirect(), "无原生能力时模拟应生效");
+                }
+                assertEquals(context.reportedMultiDrawIndirect(), features.multiDrawIndirect(),
+                        "上报值必须等于原生能力或模拟结果");
+            } finally {
+                nativeDevice.close();
+            }
+        } finally {
+            if (window != NULL) glfwDestroyWindow(window);
+            restore(saved);
+        }
+    }
+
+    @Test
     void startsOnAForcedVulkan10Instance() throws IOException {
         assumeTrue(displayAvailable(), "需要显示服务器才能创建窗口（本地可用 xvfb-run）");
 

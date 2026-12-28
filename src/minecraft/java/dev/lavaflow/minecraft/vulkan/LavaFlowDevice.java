@@ -127,11 +127,14 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // 所以真机 F3 一直是 Multi-draw: Off，间接参数的 CPU 展开也就永远等不到多命令批次。
         // 要退回旧行为：-Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
-        // 照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
-        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。drawIndirect 是
-        // Vulkan 1.0 核心能力，恒为 true。26.2 没有间接地形路，无 multiDrawIndirectHasKnownIssues。
+        // 默认照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：设备没开就报 false，
+        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令。只有显式打开
+        // -Dlavaflow.emulateMultiDrawIndirect=true 且设备无原生能力时，才上报 true 由后端逐条拆分
+        // 兜底。drawIndirect 是 Vulkan 1.0 核心能力，恒为 true。26.2 没有间接地形路，无
+        // multiDrawIndirectHasKnownIssues；DeviceLimits 也没有 maxDrawIndirectDrawCount 字段。
+        boolean reportedMultiDrawIndirect = context.reportedMultiDrawIndirect();
         DeviceFeatures features = new DeviceFeatures(false, multiDrawDirectInterleaved, false,
-                context.multiDrawIndirect(), true, nonZeroFirstInstance, true);
+                reportedMultiDrawIndirect, true, nonZeroFirstInstance, true);
         LOGGER.log(System.Logger.Level.INFO,
                 "LavaFlow reports to Blaze3D: drawIndirect={0}, multiDrawIndirect={1}, "
                         + "nonZeroFirstInstance={2}, multiDrawDirectInterleaved={3}, persistentMapping={4}",
