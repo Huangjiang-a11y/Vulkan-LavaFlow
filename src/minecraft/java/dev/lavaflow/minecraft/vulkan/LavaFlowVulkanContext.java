@@ -101,7 +101,12 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     private static final int API_1_4 = (1 << 22) | (4 << 12);
     private boolean fillModeNonSolid;
     private boolean drawIndirect;
+    /** 设备原生可用（vkCreateDevice 真的启用了 VkPhysicalDeviceFeatures.multiDrawIndirect）。 */
     private boolean multiDrawIndirect;
+    /** 设备没有原生能力时，由 -Dlavaflow.emulateMultiDrawIndirect=true 在向 Blaze3D 上报的层面模拟。 */
+    private boolean emulateMultiDrawIndirect;
+    /** 模拟时上报的单批上限；后端仍走回读展开/逐条拆分，再多也只能逐条发。 */
+    static final int EMULATED_MULTI_DRAW_INDIRECT_MAX = 255;
     /** 一次 vkCmdDrawIndexedIndirect 能带的批数上限；打包时按它夹取。 */
     private int maxDrawIndirectCount = 1;
     private boolean drawIndirectFirstInstance;
@@ -496,6 +501,17 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
 
 
         if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoMultiDrawIndirect")) multiDrawIndirect = false;
+        // 模拟只改向 Blaze3D 上报的值，不改 multiDrawIndirect 本身：createDevice 仍不会启用设备没有的
+        // Vulkan feature，渲染后端也仍按原生能力选择展开/逐条拆分。forceNoMultiDrawIndirect 显式关闭优先。
+        boolean forceNoMultiDrawIndirect = Boolean.getBoolean("lavaflow.forceNoMultiDrawIndirect");
+        emulateMultiDrawIndirect = !multiDrawIndirect
+                && Boolean.getBoolean("lavaflow.emulateMultiDrawIndirect")
+                && !forceNoMultiDrawIndirect;
+        if (emulateMultiDrawIndirect) {
+            LOGGER.log(System.Logger.Level.INFO,
+                    "LavaFlow emulates multiDrawIndirect: reporting feature=true, maxDrawIndirectDrawCount={0}",
+                    EMULATED_MULTI_DRAW_INDIRECT_MAX);
+        }
         // nonZeroFirstInstance 现在照设备真值报（VkPhysicalDeviceFeatures.drawIndirectFirstInstance），
         // baselineDevice 与下面这个开关都能把它按回旧的 false。
         if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoNonZeroFirstInstance"))
@@ -1187,7 +1203,12 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     }
     boolean fillModeNonSolid() { return fillModeNonSolid; }
     boolean drawIndirect() { return drawIndirect; }
+    /** 原生 multiDrawIndirect 是否可用（后端据此选择原生命令还是展开/拆分）。 */
     boolean multiDrawIndirect() { return multiDrawIndirect; }
+    /** 是否正在模拟设备没有的原生 multiDrawIndirect（只影响上报给 Blaze3D 的值）。 */
+    boolean emulatedMultiDrawIndirect() { return emulateMultiDrawIndirect; }
+    /** 上报给 Blaze3D 的 multiDrawIndirect：原生可用或模拟开启。 */
+    boolean reportedMultiDrawIndirect() { return multiDrawIndirect || emulateMultiDrawIndirect; }
 
     /** 一次 indirect 绘制最多能带几批（没有这个扩展的设备只有 1）。 */
     int maxDrawIndirectCount() { return maxDrawIndirectCount; }

@@ -109,12 +109,16 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         LOGGER.log(System.Logger.Level.INFO, "LavaFlow maxTextureSize=" + maxTex
                 + (forcedTex > 0 ? LavaFlowLog.t("（强制指定）", " (forced)") : "")
                 + "; device raw limits.maxImageDimension2D=" + physMaxTex);
-        // 照实上报设备的 limits.maxDrawIndirectCount：一就是一，零就是零，其他数就是其他数，
+        // 默认照实上报设备的 limits.maxDrawIndirectCount：一就是一，零就是零，其他数就是其他数，
         // 不按 multiDrawIndirect feature 开关改写成 0，也不把它抬到至少 1。
         // MC 选不选间接地形路看的是 上限>0 && nonZeroFirstInstance && !multiDrawIndirectHasKnownIssues，
-        // 所以没有原生 multiDrawIndirect 时由下面的 hint 拦下，而不是篡改上报的上限：
+        // 所以没有原生 multiDrawIndirect 且未开模拟时由下面的 hint 拦下：
         // 否则 MC 会走间接地形路，LavaFlow 得把参数缓冲读回 CPU 逐条展开成 vkCmdDrawIndexed。
-        int maxIndirectDraws = limits.maxDrawIndirectCount();
+        // 只有显式开启模拟时，上报值才固定为 255（后端仍用展开/拆分兜底，内部批量上限不变）。
+        int rawMaxIndirectDraws = limits.maxDrawIndirectCount();
+        boolean emulatedMultiDrawIndirect = context.emulatedMultiDrawIndirect();
+        int maxIndirectDraws = emulatedMultiDrawIndirect
+                ? LavaFlowVulkanContext.EMULATED_MULTI_DRAW_INDIRECT_MAX : rawMaxIndirectDraws;
         // 这一行是给"驱动少报 feature"这件事留的证据：multiDrawIndirect 报 false 时我们并排打出设备
         // 自报的 limits.maxDrawIndirectCount。它大于 1 说明硬件层面允许一个间接命令带多条，只是驱动
         // 没把那个 feature 报成 true——两者不一致时，能不能用就是实测问题了，不是推断问题。
@@ -134,13 +138,16 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // and LavaFlow only ever presents a plain Vulkan swapchain, so it stays false.
         // wireframeFillMode reports the Vulkan fillModeNonSolid capability, which
         // is what actually gates PolygonMode.LINE pipelines in LavaFlowRenderPipeline.
-        // 照实报设备的 drawIndirect / drawIndirectFirstInstance，不把模拟能力伪装成设备特性：
-        // 硬件没开 multiDrawIndirect 就报 false，免得调用方（例如 SGVulkanite）误以为一次能提交
-        // count>1 条间接命令，把整批绘制塞进参数缓冲再等后端展开。要强制关闭仍可用
+        // 默认照实报设备的 multiDrawIndirect，不把模拟能力伪装成设备特性：硬件没开就报 false，
+        // 免得调用方（例如 SGVulkanite）误以为一次能提交 count>1 条间接命令，把整批绘制塞进参数缓冲
+        // 再等后端展开。只有显式打开 -Dlavaflow.emulateMultiDrawIndirect=true 且设备无原生能力时，
+        // 才把上报值伪装成 true、上限伪装成 255，由后端回读展开/逐条拆分兜底。要强制关闭仍可用
         // -Dlavaflow.forceNoMultiDrawIndirect=true / -Dlavaflow.forceNoNonZeroFirstInstance=true。
         boolean nonZeroFirstInstance = context.drawIndirectFirstInstance();
+        boolean reportedMultiDrawIndirect = context.reportedMultiDrawIndirect();
+        // drawIndirect 是 Vulkan 1.0 核心能力，恒为 true。
         DeviceFeatures features = new DeviceFeatures(false, context.fillModeNonSolid(), false,
-                multiDrawDirectInterleaved, false, context.multiDrawIndirect(), context.drawIndirect(),
+                multiDrawDirectInterleaved, false, reportedMultiDrawIndirect, context.drawIndirect(),
                 nonZeroFirstInstance, true);
         // 诊断（只打日志）：把我们报给 Blaze3D 的那几位原样打出来，和设备真值并列看。
         LOGGER.log(System.Logger.Level.INFO,
@@ -167,7 +174,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // -Dlavaflow.persistentStaging=true 亦认（26.4 用的名字，显式置 true 即维持默认）。
         boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer")
                 || Boolean.getBoolean("lavaflow.persistentStaging");
-        boolean multiDrawIndirectHasKnownIssues = !context.multiDrawIndirect();
+        boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
             case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU -> DeviceType.DISCRETE;
@@ -210,8 +217,9 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 // The third is 26.4's isExplicitDepthRequired: LavaFlow's legacy render-pass path accepts
                 // a pass with no depth attachment, which is exactly the case that hint exists to flag. The
                 // fourth, multiDrawIndirectHasKnownIssues, is true when the device lacks native
-                // multiDrawIndirect: the limit is reported raw, so this hint is what keeps Minecraft off
-                // the indirect terrain path whose commands LavaFlow would have to read back and expand.
+                // multiDrawIndirect and emulation is off: the limit is reported raw, so this hint keeps
+                // Minecraft off the indirect terrain path. With
+                // -Dlavaflow.emulateMultiDrawIndirect=true the report is true/255 and this hint clears.
                 // 26.4-snapshot-5 dropped needsImeFullscreenWorkaround, the one that used to be
                 // first: it flags that the IME needs a fullscreen workaround, a Windows input
                 // concern a Vulkan backend never reports.
