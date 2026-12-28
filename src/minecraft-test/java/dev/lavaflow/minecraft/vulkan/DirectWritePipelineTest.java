@@ -1,6 +1,7 @@
 package dev.lavaflow.minecraft.vulkan;
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
@@ -12,11 +13,18 @@ import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.restore;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.setSwitches;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.lwjgl.sdl.SDLInit.SDL_INIT_VIDEO;
-import static org.lwjgl.sdl.SDLInit.SDL_Init;
-import static org.lwjgl.sdl.SDLInit.SDL_Quit;
+import static org.lwjgl.glfw.GLFW.GLFW_CLIENT_API;
+import static org.lwjgl.glfw.GLFW.GLFW_FALSE;
+import static org.lwjgl.glfw.GLFW.GLFW_NO_API;
+import static org.lwjgl.glfw.GLFW.GLFW_VISIBLE;
+import static org.lwjgl.glfw.GLFW.glfwCreateWindow;
+import static org.lwjgl.glfw.GLFW.glfwDefaultWindowHints;
+import static org.lwjgl.glfw.GLFW.glfwDestroyWindow;
+import static org.lwjgl.glfw.GLFW.glfwWindowHint;
+import static org.lwjgl.system.MemoryUtil.NULL;
 
 /**
  * 三槽流水下的直写判定：在飞槽只在本提交真的引用过这块缓冲时才挡路；本帧已录过使用它的
@@ -26,9 +34,15 @@ class DirectWritePipelineTest {
 
     private static final int BUFFER_SIZE = 64;
 
+    @BeforeAll
+    static void initGlfw() {
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建 GLFW 窗口（本地可用 xvfb-run）");
+        LavaFlowTestSupport.ensureGlfw();
+    }
+
     @Test
     void inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer() throws Exception {
-        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建 GLFW 窗口（本地可用 xvfb-run）");
         assertTrue(LavaFlowFrameStats.enabled(),
                 "计数由 -Dlavaflow.frameStats=true 门控，关着时恒为 0，这条断言就没有意义了；"
                         + "属性只能设在 minecraftTest 任务上（见 build.gradle.kts）");
@@ -38,10 +52,15 @@ class DirectWritePipelineTest {
                 "lavaflow.directWrites", "true"));
         LavaFlowDevice device = null;
         LavaFlowGpuBuffer uniform = null;
+        long window = NULL;
         try {
-            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            window = glfwCreateWindow(320, 240, "LavaFlow direct write test", NULL, NULL);
+            assertNotEquals(NULL, window, "无法创建 GLFW 窗口");
             exposeVulkanLoaderToLwjgl();
-            device = new LavaFlowDevice();
+            device = new LavaFlowDevice(window, (id, type) -> "");
             LavaFlowVulkanContext context = device.context();
             assertFalse(context.dynamicRendering(),
                     "forceLegacyRenderPass 应关掉动态渲染：本用例固定覆盖 legacy 路径");
@@ -107,8 +126,8 @@ class DirectWritePipelineTest {
                 device.completePending();
                 device.close();
             }
+            if (window != NULL) glfwDestroyWindow(window);
             restore(saved);
-            SDL_Quit();
         }
     }
 }
