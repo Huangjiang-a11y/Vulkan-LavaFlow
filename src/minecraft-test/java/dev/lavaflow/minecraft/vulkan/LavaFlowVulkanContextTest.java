@@ -234,6 +234,16 @@ class LavaFlowVulkanContextTest {
     }
 
     @Test
+    void pipelineCacheIsNotRewrittenWhenBytesAreUnchanged() {
+        assertFalse(LavaFlowVulkanContext.pipelineCacheNeedsSave(240578, 240578),
+                "从磁盘载入后字节数未变的缓存不该再写一遍");
+        assertTrue(LavaFlowVulkanContext.pipelineCacheNeedsSave(284697, 240578),
+                "新管线让缓存字节数变化时必须写盘");
+        assertFalse(LavaFlowVulkanContext.pipelineCacheNeedsSave(0, 0),
+                "空缓存不该写盘");
+    }
+
+    @Test
     void startsOnAForcedVulkan10Instance() throws IOException {
         assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
 

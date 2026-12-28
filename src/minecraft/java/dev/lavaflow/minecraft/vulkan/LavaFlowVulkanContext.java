@@ -1575,6 +1575,11 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
 
     long pipelineCache() { return pipelineCache; }
 
+    /** 只有缓存字节数真的发生变化才写盘：载入后未变、或退出时已是最新，都不重复写同一份文件。 */
+    static boolean pipelineCacheNeedsSave(long bytes, long savedBytes) {
+        return bytes > 0 && bytes != savedBytes;
+    }
+
     /**
      * 默认开着（{@code -Dlavaflow.pipelineCache=false} 关掉）。
      *
@@ -1595,6 +1600,8 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                 if (data.length > 0 && data.length < (32 << 20)) {
                     initial = MemoryUtil.memAlloc(data.length);
                     initial.put(data).flip();
+                    // 磁盘上已经是这份字节数：记为已存盘值，首次自动存盘与退出时字节数未变就不再重写。
+                    pipelineCacheSavedBytes = data.length;
                 }
             }
             try (MemoryStack stack = stackPush()) {
@@ -1625,8 +1632,9 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         try (MemoryStack stack = stackPush()) {
             PointerBuffer size = stack.mallocPointer(1);
             if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
-            int bytes = (int) Math.min(size.get(0), 32L << 20);
-            if (bytes <= 0) return;
+            long bytesLong = Math.min(size.get(0), 32L << 20);
+            if (!pipelineCacheNeedsSave(bytesLong, pipelineCacheSavedBytes)) return;
+            int bytes = (int) bytesLong;
             ByteBuffer data = MemoryUtil.memAlloc(bytes);
             try {
                 if (vkGetPipelineCacheData(device, pipelineCache, size, data) != VK_SUCCESS) return;
@@ -1669,7 +1677,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             PointerBuffer size = stack.mallocPointer(1);
             if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
             pipelineCacheLastSaveNanos = System.nanoTime();
-            if (size.get(0) <= 0 || size.get(0) == pipelineCacheSavedBytes) return;
+            if (!pipelineCacheNeedsSave(size.get(0), pipelineCacheSavedBytes)) return;
         }
         savePipelineCache();
     }
