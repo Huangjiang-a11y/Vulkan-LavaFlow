@@ -49,8 +49,6 @@ abstract class WeatherEffectRendererMixin {
 
     @Shadow @Final private float[] columnSizeX;
     @Shadow @Final private float[] columnSizeZ;
-    @Shadow @Final private static final Identifier RAIN_LOCATION = null;
-    @Shadow @Final private static final Identifier SNOW_LOCATION = null;
 
     @Shadow private GpuBuffer uploadVertexBuffer(ByteBuffer byteBuffer) { return null; }
 
@@ -91,8 +89,8 @@ abstract class WeatherEffectRendererMixin {
 
         Minecraft minecraft = Minecraft.getInstance();
         TextureManager textureManager = minecraft.getTextureManager();
-        AbstractTexture rainTexture = textureManager.getTexture(RAIN_LOCATION);
-        AbstractTexture snowTexture = textureManager.getTexture(SNOW_LOCATION);
+        AbstractTexture rainTexture = textureManager.getTexture(Identifier.withDefaultNamespace("textures/environment/rain.png"));
+        AbstractTexture snowTexture = textureManager.getTexture(Identifier.withDefaultNamespace("textures/environment/snow.png"));
         RenderTarget target = OutputTarget.WEATHER_TARGET.getRenderTarget();
         GpuTextureView colorView = target.getColorTextureView();
         GpuTextureView depthView = target.getDepthTextureView();
