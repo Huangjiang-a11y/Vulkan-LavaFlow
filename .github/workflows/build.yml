@@ -421,7 +421,7 @@ jobs:
         run: |
           report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.DirectWritePipelineTest.xml
           test -f "$report" || { echo "::error::$report is missing"; exit 1; }
-          grep -q 'testcase name="inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer"' "$report" \
+          grep -q 'testcase name="inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer' "$report" \
             || { echo "::error::inFlightSlotsOnlyBlockDirectWriteWhenTheyUsedTheBuffer did not run"; exit 1; }
           grep -q 'skipped="0"' "$report" \
             || { echo "::error::the direct write pipeline test skipped something"; exit 1; }
