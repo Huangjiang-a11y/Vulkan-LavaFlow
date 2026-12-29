@@ -116,8 +116,10 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     /** 每个旧版 render pass 句柄各附件的 initialLayout（顺序与附件一致），只供 begin 前诊断核对。 */
     private final Map<Long, int[]> legacyPassInitialLayouts = new HashMap<>();
     private final Map<LegacyFramebufferKey, Long> legacyFramebuffers = new HashMap<>();
-    /** 多子通道通道按子通道结构签名缓存：OIT 这类 layout 不能塌成单子通道。 */
-    private final Map<String, Long> legacyLayoutPasses = new HashMap<>();
+    /** 多子通道通道按子通道结构缓存：OIT 这类 layout 不能塌成单子通道。 */
+    private final Map<LegacyLayoutPassKey, Long> legacyLayoutPasses = new HashMap<>();
+    /** Reused lookup probe for legacyLayoutPasses; the stored key is a copy made on a miss. */
+    private final LegacyLayoutPassKey legacyLayoutProbe = new LegacyLayoutPassKey();
     // Reverse index from an attachment view to the cached framebuffers naming it. Releasing a view
     // then touches only the entries that mention it; this used to walk the whole table, once per
     // destroyed view, while the lookup side next to it has always been a plain get().
@@ -177,6 +179,112 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                     && Arrays.equals(colorLoadOps, key.colorLoadOps)
                     && Arrays.equals(colorStores, key.colorStores)
                     && depthStore == key.depthStore;
+        }
+    }
+
+    /**
+     * Structured key for {@link #legacyRenderPassLayout}. This used to be a {@code String} built with a
+     * fresh {@code StringBuilder} on every lookup; the probe now fills reusable arrays and only a miss
+     * copies them into the stored key.
+     */
+    private static final class LegacyLayoutPassKey {
+        int subpassCount;
+        byte[][] colorAttachments = new byte[0][];
+        byte[][] inputAttachments = new byte[0][];
+        int[] depthAttachments = new int[0];
+        int[] formats = new int[0];
+        int[] loadOps = new int[0];
+        boolean[] stores = new boolean[0];
+        int depthLayoutIndex;
+        int depthLoadOp;
+        boolean depthStore;
+        int hash;
+
+        LegacyLayoutPassKey reset(List<com.mojang.renderpearl.api.pipeline.RenderPassLayout.Subpass> subpasses,
+                                  int[] formats, int[] loadOps, boolean[] storeFlags,
+                                  int depthLayoutIndex, int depthLoadOp, boolean depthStore) {
+            int count = subpasses.size();
+            this.subpassCount = count;
+            if (colorAttachments.length != count) {
+                colorAttachments = new byte[count][];
+                inputAttachments = new byte[count][];
+                depthAttachments = new int[count];
+            }
+            int h = 31 * count;
+            for (int s = 0; s < count; s++) {
+                com.mojang.renderpearl.api.pipeline.RenderPassLayout.Subpass subpass = subpasses.get(s);
+                var colors = subpass.colorAttachments();
+                byte[] colorArray = colorAttachments[s];
+                if (colorArray == null || colorArray.length != colors.size()) {
+                    colorAttachments[s] = colorArray = new byte[colors.size()];
+                }
+                for (int i = 0; i < colorArray.length; i++) colorArray[i] = colors.getByte(i);
+                h = 31 * h + Arrays.hashCode(colorArray);
+                var inputs = subpass.inputAttachments();
+                byte[] inputArray = inputAttachments[s];
+                if (inputArray == null || inputArray.length != inputs.size()) {
+                    inputAttachments[s] = inputArray = new byte[inputs.size()];
+                }
+                for (int i = 0; i < inputArray.length; i++) inputArray[i] = inputs.getByte(i);
+                h = 31 * h + Arrays.hashCode(inputArray);
+                depthAttachments[s] = subpass.depthStencilAttachment();
+                h = 31 * h + depthAttachments[s];
+            }
+            if (this.formats.length != formats.length) this.formats = new int[formats.length];
+            if (this.loadOps.length != loadOps.length) this.loadOps = new int[loadOps.length];
+            if (this.stores.length != storeFlags.length) this.stores = new boolean[storeFlags.length];
+            System.arraycopy(formats, 0, this.formats, 0, formats.length);
+            System.arraycopy(loadOps, 0, this.loadOps, 0, loadOps.length);
+            System.arraycopy(storeFlags, 0, this.stores, 0, storeFlags.length);
+            this.depthLayoutIndex = depthLayoutIndex;
+            this.depthLoadOp = depthLoadOp;
+            this.depthStore = depthStore;
+            h = 31 * h + Arrays.hashCode(this.formats);
+            h = 31 * h + Arrays.hashCode(this.loadOps);
+            h = 31 * h + Arrays.hashCode(this.stores);
+            h = 31 * h + depthLayoutIndex;
+            h = 31 * h + depthLoadOp;
+            h = 31 * h + (depthStore ? 1 : 0);
+            this.hash = h;
+            return this;
+        }
+
+        LegacyLayoutPassKey copy() {
+            LegacyLayoutPassKey copy = new LegacyLayoutPassKey();
+            copy.subpassCount = subpassCount;
+            copy.colorAttachments = new byte[subpassCount][];
+            copy.inputAttachments = new byte[subpassCount][];
+            for (int s = 0; s < subpassCount; s++) {
+                copy.colorAttachments[s] = colorAttachments[s].clone();
+                copy.inputAttachments[s] = inputAttachments[s].clone();
+            }
+            copy.depthAttachments = depthAttachments.clone();
+            copy.formats = formats.clone();
+            copy.loadOps = loadOps.clone();
+            copy.stores = stores.clone();
+            copy.depthLayoutIndex = depthLayoutIndex;
+            copy.depthLoadOp = depthLoadOp;
+            copy.depthStore = depthStore;
+            copy.hash = hash;
+            return copy;
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof LegacyLayoutPassKey key)) return false;
+            if (hash != key.hash || subpassCount != key.subpassCount
+                    || depthLayoutIndex != key.depthLayoutIndex || depthLoadOp != key.depthLoadOp
+                    || depthStore != key.depthStore
+                    || !Arrays.equals(depthAttachments, key.depthAttachments)
+                    || !Arrays.equals(formats, key.formats)
+                    || !Arrays.equals(loadOps, key.loadOps)
+                    || !Arrays.equals(stores, key.stores)) return false;
+            for (int s = 0; s < subpassCount; s++) {
+                if (!Arrays.equals(colorAttachments[s], key.colorAttachments[s])
+                        || !Arrays.equals(inputAttachments[s], key.inputAttachments[s])) return false;
+            }
+            return true;
         }
     }
 
@@ -1349,20 +1457,8 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     synchronized long legacyRenderPassLayout(List<com.mojang.renderpearl.api.pipeline.RenderPassLayout.Subpass> subpasses,
                                              int[] formats, int[] loadOps, boolean[] storeFlags,
                                              int depthLayoutIndex, int depthLoadOp, boolean depthStore) {
-        StringBuilder sig = new StringBuilder("sp=").append(subpasses.size());
-        for (com.mojang.renderpearl.api.pipeline.RenderPassLayout.Subpass s : subpasses) {
-            sig.append("|c");
-            for (int i = 0; i < s.colorAttachments().size(); i++) sig.append(s.colorAttachments().getByte(i)).append(',');
-            sig.append("|i");
-            for (int i = 0; i < s.inputAttachments().size(); i++) sig.append(s.inputAttachments().getByte(i)).append(',');
-            sig.append("|d").append(s.depthStencilAttachment());
-        }
-        for (int f : formats) sig.append("|f").append(f);
-        for (int l : loadOps) sig.append("|l").append(l);
-        for (boolean st : storeFlags) sig.append("|s").append(st ? 1 : 0);
-        sig.append("|ds").append(depthStore ? 1 : 0);
-        sig.append("|dl").append(depthLoadOp).append("|di").append(depthLayoutIndex);
-        String key = sig.toString();
+        LegacyLayoutPassKey key = legacyLayoutProbe.reset(subpasses, formats, loadOps, storeFlags,
+                depthLayoutIndex, depthLoadOp, depthStore);
         Long cached = legacyLayoutPasses.get(key);
         if (cached != null) return cached;
         try (MemoryStack stack = stackPush()) {
@@ -1501,7 +1597,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             LongBuffer out = stack.mallocLong(1);
             check(vkCreateRenderPass(device, info, null, out), "vkCreateRenderPass(layout)");
             long handle = out.get(0);
-            legacyLayoutPasses.put(key, handle);
+            legacyLayoutPasses.put(key.copy(), handle);
             legacyPassInitialLayouts.put(handle, initialLayouts);
             return handle;
         }
@@ -1549,8 +1645,11 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     // 启动都从头编译。前端那个 PipelineCache 缓存的是管线对象，不是这份编译产物，两者不是一回事。
     private long pipelineCache = NULL;
     private java.nio.file.Path pipelineCacheFile;
-    /** 上次存盘时的缓存字节数与时刻：只有新管线编出来才写盘，30 秒节流。 */
-    private long pipelineCacheSavedBytes;
+    /**
+     * 磁盘缓存是否落后于内存缓存，由"新管线创建成功"的代计数器决定，不再看 blob 字节数：
+     * 驱动可以在字节数不变的情况下改写内容，写盘失败也不能被当成已存盘。30 秒节流只记时刻。
+     */
+    private final PipelineCacheState pipelineCacheState = new PipelineCacheState();
     private long pipelineCacheLastSaveNanos;
     /** -Dlavaflow.pipelineCacheAutosave=false 可关；每帧都要读，所以只查一次系统属性。 */
     private static final boolean PIPELINE_CACHE_AUTOSAVE =
@@ -1564,20 +1663,93 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                 return t;
             });
 
-    /** 等后台写盘把排队的活干完（close 时用：数据已在渲染线程取出，只等文件落地）。 */
-    private static void flushPipelineCacheWriter() {
+    /**
+     * 等后台写盘把排队的活干完（close 时用：数据已在渲染线程取出，只等文件落地）。
+     * 返回 false 表示没等到，后台任务可能还在写同一个目标文件。
+     */
+    private static boolean flushPipelineCacheWriter() {
         try {
             PIPELINE_CACHE_WRITER.submit(() -> { }).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            return true;
         } catch (Throwable ignored) {
             // 等不到也照常退出：缓存只影响下次复用速度，不影响正确性。
+            return false;
         }
     }
 
     long pipelineCache() { return pipelineCache; }
 
-    /** 只有缓存字节数真的发生变化才写盘：载入后未变、或退出时已是最新，都不重复写同一份文件。 */
-    static boolean pipelineCacheNeedsSave(long bytes, long savedBytes) {
-        return bytes > 0 && bytes != savedBytes;
+    /**
+     * Tracks whether the on-disk pipeline cache is current. Generation advances only after
+     * vkCreateGraphicsPipelines succeeds; a save records the generation whose bytes it read, and that
+     * generation counts as saved only after the file write succeeds. A failed write clears its pending
+     * marker so the next autosave or exit retries.
+     */
+    static final class PipelineCacheState {
+        private long generation;
+        private long savedGeneration;
+        private long pendingGeneration = -1;
+
+        synchronized long markDirty() { return ++generation; }
+
+        synchronized boolean needsSave() {
+            return generation > savedGeneration && generation > pendingGeneration;
+        }
+
+        synchronized long beginSave() {
+            if (!needsSave()) return -1;
+            pendingGeneration = generation;
+            return generation;
+        }
+
+        synchronized void saveSucceeded(long generation) {
+            if (generation > savedGeneration) savedGeneration = generation;
+            if (pendingGeneration == generation) pendingGeneration = -1;
+        }
+
+        synchronized void saveFailed(long generation) {
+            if (pendingGeneration == generation) pendingGeneration = -1;
+        }
+
+        synchronized boolean hasUnsavedWork() { return generation > savedGeneration; }
+    }
+
+    /**
+     * Called after a successful vkCreateGraphicsPipelines: the driver may have changed the cache blob,
+     * even if its byte size happens to stay the same.
+     */
+    void markPipelineCacheDirty() {
+        if (pipelineCache == NULL) return;
+        pipelineCacheState.markDirty();
+    }
+
+    /**
+     * Writes through a unique sibling temporary file so an interrupted write cannot truncate the last
+     * good cache, and a timed-out background write cannot collide with a synchronous retry.
+     */
+    static void writePipelineCacheFile(java.nio.file.Path target, byte[] data) throws java.io.IOException {
+        java.nio.file.Path temporary = null;
+        try {
+            java.nio.file.Path parent = target.toAbsolutePath().getParent();
+            temporary = java.nio.file.Files.createTempFile(parent, "." + target.getFileName() + "-", ".tmp");
+            java.nio.file.Files.write(temporary, data);
+            try {
+                java.nio.file.Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                java.nio.file.Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (temporary != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(temporary);
+                } catch (java.io.IOException ignored) {
+                    // 临时文件清理失败不影响已经落盘的目标文件。
+                }
+            }
+        }
     }
 
     /**
@@ -1590,18 +1762,16 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
      */
     private void createPipelineCache() {
         if ("false".equalsIgnoreCase(System.getProperty("lavaflow.pipelineCache", "true"))) return;
+        ByteBuffer initial = null;
         try {
             java.nio.file.Path file = java.nio.file.Path.of(
                     System.getProperty("lavaflow.pipelineCacheFile", "lavaflow-pipeline-cache.bin"));
             pipelineCacheFile = file;
-            ByteBuffer initial = null;
             if (java.nio.file.Files.isRegularFile(file)) {
                 byte[] data = java.nio.file.Files.readAllBytes(file);
                 if (data.length > 0 && data.length < (32 << 20)) {
                     initial = MemoryUtil.memAlloc(data.length);
                     initial.put(data).flip();
-                    // 磁盘上已经是这份字节数：记为已存盘值，首次自动存盘与退出时字节数未变就不再重写。
-                    pipelineCacheSavedBytes = data.length;
                 }
             }
             try (MemoryStack stack = stackPush()) {
@@ -1610,9 +1780,12 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                 if (initial != null) info.pInitialData(initial);
                 // VkPipelineCache 是 64 位句柄，LWJGL 这里要 LongBuffer。
                 LongBuffer out = stack.mallocLong(1);
-                if (vkCreatePipelineCache(device, info, null, out) == VK_SUCCESS) pipelineCache = out.get(0);
+                int result = vkCreatePipelineCache(device, info, null, out);
+                if (result != VK_SUCCESS) {
+                    throw new IllegalStateException(VulkanException.describe("vkCreatePipelineCache", result));
+                }
+                pipelineCache = out.get(0);
             }
-            if (initial != null) MemoryUtil.memFree(initial);
             System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
                     "[cache] " + LavaFlowLog.t("管线缓存", "pipeline cache")
                             + (initial == null
@@ -1623,71 +1796,114 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
                     "[cache] " + LavaFlowLog.t("管线缓存不可用，退回每次编译：",
                             "pipeline cache unusable, compiling every time: ") + failure);
+        } finally {
+            if (initial != null) MemoryUtil.memFree(initial);
         }
     }
 
-    /** 存回磁盘：vkGetPipelineCacheData 拿到的是驱动私有 blob，只有同一驱动同一设备能复用。 */
-    private void savePipelineCache() {
+    /**
+     * 存回磁盘：vkGetPipelineCacheData 拿到的是驱动私有 blob，只有同一驱动同一设备能复用。
+     * background 为 true 时把写文件交给后台单线程；退出时同步写，失败可以直接把代留脏。
+     */
+    private void savePipelineCache(boolean background) {
         if (pipelineCache == NULL || pipelineCacheFile == null) return;
-        try (MemoryStack stack = stackPush()) {
-            PointerBuffer size = stack.mallocPointer(1);
-            if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
-            long bytesLong = Math.min(size.get(0), 32L << 20);
-            if (!pipelineCacheNeedsSave(bytesLong, pipelineCacheSavedBytes)) return;
-            int bytes = (int) bytesLong;
-            ByteBuffer data = MemoryUtil.memAlloc(bytes);
-            try {
-                if (vkGetPipelineCacheData(device, pipelineCache, size, data) != VK_SUCCESS) return;
-                byte[] out = new byte[bytes];
-                data.get(out);
-                pipelineCacheSavedBytes = bytes;
-                pipelineCacheLastSaveNanos = System.nanoTime();
-                java.nio.file.Path target = pipelineCacheFile;
-                PIPELINE_CACHE_WRITER.execute(() -> {
-                    try {
-                        java.nio.file.Files.write(target, out);
-                        System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
-                                "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
-                                        + out.length + LavaFlowLog.t(" 字节", " bytes"));
-                    } catch (Throwable writeFailure) {
-                        System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
-                                "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
-                                        + writeFailure);
+        long generation = pipelineCacheState.beginSave();
+        if (generation < 0) return;
+        byte[] out;
+        try {
+            try (MemoryStack stack = stackPush()) {
+                PointerBuffer size = stack.mallocPointer(1);
+                if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) {
+                    pipelineCacheState.saveFailed(generation);
+                    return;
+                }
+                long bytesLong = Math.min(size.get(0), 32L << 20);
+                if (bytesLong <= 0) {
+                    pipelineCacheState.saveFailed(generation);
+                    return;
+                }
+                int bytes = (int) bytesLong;
+                ByteBuffer data = MemoryUtil.memAlloc(bytes);
+                try {
+                    if (vkGetPipelineCacheData(device, pipelineCache, size, data) != VK_SUCCESS) {
+                        pipelineCacheState.saveFailed(generation);
+                        return;
                     }
-                });
-            } finally {
-                MemoryUtil.memFree(data);
+                    out = new byte[bytes];
+                    data.get(out);
+                } finally {
+                    MemoryUtil.memFree(data);
+                }
             }
         } catch (Throwable failure) {
+            pipelineCacheState.saveFailed(generation);
             System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
                     "[cache] " + LavaFlowLog.t("管线缓存存盘失败：", "pipeline cache save failed: ") + failure);
+            return;
+        }
+        java.nio.file.Path target = pipelineCacheFile;
+        if (!background) {
+            try {
+                writePipelineCacheFile(target, out);
+                pipelineCacheState.saveSucceeded(generation);
+                System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
+                        "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
+                                + out.length + LavaFlowLog.t(" 字节", " bytes"));
+            } catch (Throwable writeFailure) {
+                pipelineCacheState.saveFailed(generation);
+                System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                        "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
+                                + writeFailure);
+            }
+            return;
+        }
+        try {
+            PIPELINE_CACHE_WRITER.execute(() -> {
+                try {
+                    writePipelineCacheFile(target, out);
+                    pipelineCacheState.saveSucceeded(generation);
+                    System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
+                            "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
+                                    + out.length + LavaFlowLog.t(" 字节", " bytes"));
+                } catch (Throwable writeFailure) {
+                    pipelineCacheState.saveFailed(generation);
+                    System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                            "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
+                                    + writeFailure);
+                }
+            });
+        } catch (Throwable rejection) {
+            pipelineCacheState.saveFailed(generation);
+            System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                    "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ") + rejection);
         }
     }
 
     /**
      * 管线缓存自动存盘。只在渲染线程上调：vkGetPipelineCacheData 与 vkCreateGraphicsPipelines
      * 碰的是同一份缓存，规范要求外部同步。原来只在 close() 里存，安卓上进程被系统杀掉时那一批新编译的管线
-     * 就直接丢了；这里 30 秒节流、字节数变过才写。-Dlavaflow.pipelineCacheAutosave=false 可关。
+     * 就直接丢了；这里 30 秒节流、且只有新管线创建成功让缓存变脏后才写。
+     * -Dlavaflow.pipelineCacheAutosave=false 可关。
      */
     void maybeSavePipelineCache() {
         if (pipelineCache == NULL || pipelineCacheFile == null) return;
         if (!PIPELINE_CACHE_AUTOSAVE) return;
-        if (System.nanoTime() - pipelineCacheLastSaveNanos < 30_000_000_000L) return;
-        try (MemoryStack stack = stackPush()) {
-            PointerBuffer size = stack.mallocPointer(1);
-            if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
-            pipelineCacheLastSaveNanos = System.nanoTime();
-            if (!pipelineCacheNeedsSave(size.get(0), pipelineCacheSavedBytes)) return;
-        }
-        savePipelineCache();
+        // 代没变就不碰 vkGetPipelineCacheData：没有新管线时没必要每 30 秒向驱动要一遍同一个 blob。
+        if (!pipelineCacheState.needsSave()) return;
+        long now = System.nanoTime();
+        if (now - pipelineCacheLastSaveNanos < 30_000_000_000L) return;
+        pipelineCacheLastSaveNanos = now;
+        savePipelineCache(true);
     }
 
     @Override public void close() {
         if (closed) return; closed = true;
         if (device != null && pipelineCache != NULL) {
             vkDeviceWaitIdle(device);
-            savePipelineCache();
-            flushPipelineCacheWriter();
+            // 先让自动存盘排队的写盘落地；如果那次写失败（代仍留脏），退出时同步再试一次。
+            // 等不到后台任务时不抢着写同一个目标文件，免得旧数据后落地覆盖新数据。
+            boolean flushed = flushPipelineCacheWriter();
+            if (flushed && pipelineCacheState.hasUnsavedWork()) savePipelineCache(false);
             vkDestroyPipelineCache(device, pipelineCache, null);
             pipelineCache = NULL;
         }
