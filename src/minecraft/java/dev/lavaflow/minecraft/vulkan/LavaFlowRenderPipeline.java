@@ -459,6 +459,7 @@ final class LavaFlowRenderPipeline implements CompiledRenderPipeline, AutoClosea
             long pipelineStarted = System.nanoTime();
             check(vkCreateGraphicsPipelines(device.context().device(), device.context().pipelineCache(),
                     create, null, out), "vkCreateGraphicsPipelines");
+            device.context().markPipelineCacheDirty();
             long pipelineNanos = System.nanoTime() - pipelineStarted;
             if (pipelineNanos >= 50_000_000L) {
                 System.getLogger("LavaFlow").log(System.Logger.Level.INFO,

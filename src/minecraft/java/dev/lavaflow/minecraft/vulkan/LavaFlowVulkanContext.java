@@ -1166,8 +1166,11 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     // 编译超过 50ms），但代价只是一个 160KB 文件，对"把编译推迟到首次绘制"的驱动有用，所以默认开。
     private long pipelineCache = NULL;
     private java.nio.file.Path pipelineCacheFile;
-    /** 上次存盘时的缓存字节数与时刻：只有新管线编出来才写盘，30 秒节流。 */
-    private long pipelineCacheSavedBytes;
+    /**
+     * 磁盘缓存是否落后于内存缓存，由"新管线创建成功"的代计数器决定，不再看 blob 字节数：
+     * 驱动可以在字节数不变的情况下改写内容，写盘失败也不能被当成已存盘。30 秒节流只记时刻。
+     */
+    private final PipelineCacheState pipelineCacheState = new PipelineCacheState();
     private long pipelineCacheLastSaveNanos;
     /** -Dlavaflow.pipelineCacheAutosave=false 可关；每帧都要读，所以只查一次系统属性。 */
     private static final boolean PIPELINE_CACHE_AUTOSAVE =
@@ -1181,45 +1184,119 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
                 return t;
             });
 
-    /** 等后台写盘把排队的活干完（close 时用：数据已在渲染线程取出，只等文件落地）。 */
-    private static void flushPipelineCacheWriter() {
+    /**
+     * 等后台写盘把排队的活干完（close 时用：数据已在渲染线程取出，只等文件落地）。
+     * 返回 false 表示没等到，后台任务可能还在写同一个目标文件。
+     */
+    private static boolean flushPipelineCacheWriter() {
         try {
             PIPELINE_CACHE_WRITER.submit(() -> { }).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            return true;
         } catch (Throwable ignored) {
             // 等不到也照常退出：缓存只影响下次复用速度，不影响正确性。
+            return false;
         }
     }
 
     long pipelineCache() { return pipelineCache; }
 
-    /** 只有缓存字节数真的发生变化才写盘：载入后未变、或退出时已是最新，都不重复写同一份文件。 */
-    static boolean pipelineCacheNeedsSave(long bytes, long savedBytes) {
-        return bytes > 0 && bytes != savedBytes;
+    /**
+     * Tracks whether the on-disk pipeline cache is current. Generation advances only after
+     * vkCreateGraphicsPipelines succeeds; a save records the generation whose bytes it read, and that
+     * generation counts as saved only after the file write succeeds. A failed write clears its pending
+     * marker so the next autosave or exit retries.
+     */
+    static final class PipelineCacheState {
+        private long generation;
+        private long savedGeneration;
+        private long pendingGeneration = -1;
+
+        synchronized long markDirty() { return ++generation; }
+
+        synchronized boolean needsSave() {
+            return generation > savedGeneration && generation > pendingGeneration;
+        }
+
+        synchronized long beginSave() {
+            if (!needsSave()) return -1;
+            pendingGeneration = generation;
+            return generation;
+        }
+
+        synchronized void saveSucceeded(long generation) {
+            if (generation > savedGeneration) savedGeneration = generation;
+            if (pendingGeneration == generation) pendingGeneration = -1;
+        }
+
+        synchronized void saveFailed(long generation) {
+            if (pendingGeneration == generation) pendingGeneration = -1;
+        }
+
+        synchronized boolean hasUnsavedWork() { return generation > savedGeneration; }
+    }
+
+    /**
+     * Called after a successful vkCreateGraphicsPipelines: the driver may have changed the cache blob,
+     * even if its byte size happens to stay the same.
+     */
+    void markPipelineCacheDirty() {
+        if (pipelineCache == NULL) return;
+        pipelineCacheState.markDirty();
+    }
+
+    /**
+     * Writes through a unique sibling temporary file so an interrupted write cannot truncate the last
+     * good cache, and a timed-out background write cannot collide with a synchronous retry.
+     */
+    static void writePipelineCacheFile(java.nio.file.Path target, byte[] data) throws java.io.IOException {
+        java.nio.file.Path temporary = null;
+        try {
+            java.nio.file.Path parent = target.toAbsolutePath().getParent();
+            temporary = java.nio.file.Files.createTempFile(parent, "." + target.getFileName() + "-", ".tmp");
+            java.nio.file.Files.write(temporary, data);
+            try {
+                java.nio.file.Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                java.nio.file.Files.move(temporary, target,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            if (temporary != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(temporary);
+                } catch (java.io.IOException ignored) {
+                    // 临时文件清理失败不影响已经落盘的目标文件。
+                }
+            }
+        }
     }
 
     private void createPipelineCache() {
         if ("false".equalsIgnoreCase(System.getProperty("lavaflow.pipelineCache", "true"))) return;
+        ByteBuffer initial = null;
         try {
             java.nio.file.Path file = java.nio.file.Path.of(
                     System.getProperty("lavaflow.pipelineCacheFile", "lavaflow-pipeline-cache.bin"));
             pipelineCacheFile = file;
-            ByteBuffer initial = null;
             if (java.nio.file.Files.isRegularFile(file)) {
                 byte[] data = java.nio.file.Files.readAllBytes(file);
                 if (data.length > 0 && data.length < (32 << 20)) {
                     initial = MemoryUtil.memAlloc(data.length);
                     initial.put(data).flip();
-                    // 磁盘上已经是这份字节数：记为已存盘值，首次自动存盘与退出时字节数未变就不再重写。
-                    pipelineCacheSavedBytes = data.length;
                 }
             }
             try (MemoryStack stack = stackPush()) {
                 VkPipelineCacheCreateInfo info = VkPipelineCacheCreateInfo.calloc(stack).sType$Default();
                 if (initial != null) info.pInitialData(initial);
                 LongBuffer out = stack.mallocLong(1);
-                if (vkCreatePipelineCache(device, info, null, out) == VK_SUCCESS) pipelineCache = out.get(0);
+                int result = vkCreatePipelineCache(device, info, null, out);
+                if (result != VK_SUCCESS) {
+                    throw new IllegalStateException(VulkanException.describe("vkCreatePipelineCache", result));
+                }
+                pipelineCache = out.get(0);
             }
-            if (initial != null) MemoryUtil.memFree(initial);
             System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
                     "[cache] " + LavaFlowLog.t("管线缓存", "pipeline cache")
                             + (initial == null
@@ -1230,71 +1307,114 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
                     "[cache] " + LavaFlowLog.t("管线缓存不可用，退回每次编译：",
                             "pipeline cache unusable, compiling every time: ") + failure);
+        } finally {
+            if (initial != null) MemoryUtil.memFree(initial);
         }
     }
 
-    /** 存回磁盘：驱动私有 blob，只有同一驱动同一设备能复用。 */
-    private void savePipelineCache() {
+    /**
+     * 存回磁盘：驱动私有 blob，只有同一驱动同一设备能复用。
+     * background 为 true 时把写文件交给后台单线程；退出时同步写，失败可以直接把代留脏。
+     */
+    private void savePipelineCache(boolean background) {
         if (pipelineCache == NULL || pipelineCacheFile == null) return;
-        try (MemoryStack stack = stackPush()) {
-            PointerBuffer size = stack.mallocPointer(1);
-            if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
-            long bytesLong = Math.min(size.get(0), 32L << 20);
-            if (!pipelineCacheNeedsSave(bytesLong, pipelineCacheSavedBytes)) return;
-            int bytes = (int) bytesLong;
-            ByteBuffer data = MemoryUtil.memAlloc(bytes);
-            try {
-                if (vkGetPipelineCacheData(device, pipelineCache, size, data) != VK_SUCCESS) return;
-                byte[] out = new byte[bytes];
-                data.get(out);
-                pipelineCacheSavedBytes = bytes;
-                pipelineCacheLastSaveNanos = System.nanoTime();
-                java.nio.file.Path target = pipelineCacheFile;
-                PIPELINE_CACHE_WRITER.execute(() -> {
-                    try {
-                        java.nio.file.Files.write(target, out);
-                        System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
-                                "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
-                                        + out.length + LavaFlowLog.t(" 字节", " bytes"));
-                    } catch (Throwable writeFailure) {
-                        System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
-                                "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
-                                        + writeFailure);
+        long generation = pipelineCacheState.beginSave();
+        if (generation < 0) return;
+        byte[] out;
+        try {
+            try (MemoryStack stack = stackPush()) {
+                PointerBuffer size = stack.mallocPointer(1);
+                if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) {
+                    pipelineCacheState.saveFailed(generation);
+                    return;
+                }
+                long bytesLong = Math.min(size.get(0), 32L << 20);
+                if (bytesLong <= 0) {
+                    pipelineCacheState.saveFailed(generation);
+                    return;
+                }
+                int bytes = (int) bytesLong;
+                ByteBuffer data = MemoryUtil.memAlloc(bytes);
+                try {
+                    if (vkGetPipelineCacheData(device, pipelineCache, size, data) != VK_SUCCESS) {
+                        pipelineCacheState.saveFailed(generation);
+                        return;
                     }
-                });
-            } finally {
-                MemoryUtil.memFree(data);
+                    out = new byte[bytes];
+                    data.get(out);
+                } finally {
+                    MemoryUtil.memFree(data);
+                }
             }
         } catch (Throwable failure) {
+            pipelineCacheState.saveFailed(generation);
             System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
                     "[cache] " + LavaFlowLog.t("管线缓存存盘失败：", "pipeline cache save failed: ") + failure);
+            return;
+        }
+        java.nio.file.Path target = pipelineCacheFile;
+        if (!background) {
+            try {
+                writePipelineCacheFile(target, out);
+                pipelineCacheState.saveSucceeded(generation);
+                System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
+                        "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
+                                + out.length + LavaFlowLog.t(" 字节", " bytes"));
+            } catch (Throwable writeFailure) {
+                pipelineCacheState.saveFailed(generation);
+                System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                        "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
+                                + writeFailure);
+            }
+            return;
+        }
+        try {
+            PIPELINE_CACHE_WRITER.execute(() -> {
+                try {
+                    writePipelineCacheFile(target, out);
+                    pipelineCacheState.saveSucceeded(generation);
+                    System.getLogger("LavaFlow").log(System.Logger.Level.INFO,
+                            "[cache] " + LavaFlowLog.t("管线缓存已存回磁盘：", "pipeline cache saved to disk: ")
+                                    + out.length + LavaFlowLog.t(" 字节", " bytes"));
+                } catch (Throwable writeFailure) {
+                    pipelineCacheState.saveFailed(generation);
+                    System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                            "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ")
+                                    + writeFailure);
+                }
+            });
+        } catch (Throwable rejection) {
+            pipelineCacheState.saveFailed(generation);
+            System.getLogger("LavaFlow").log(System.Logger.Level.WARNING,
+                    "[cache] " + LavaFlowLog.t("管线缓存写盘失败：", "pipeline cache write failed: ") + rejection);
         }
     }
 
     /**
      * 管线缓存自动存盘。只在渲染线程上调：vkGetPipelineCacheData 与 vkCreateGraphicsPipelines
      * 碰的是同一份缓存，规范要求外部同步。原来只在 close() 里存，安卓上进程被系统杀掉时那一批新编译的管线
-     * 就直接丢了；这里 30 秒节流、字节数变过才写。-Dlavaflow.pipelineCacheAutosave=false 可关。
+     * 就直接丢了；这里 30 秒节流、且只有新管线创建成功让缓存变脏后才写。
+     * -Dlavaflow.pipelineCacheAutosave=false 可关。
      */
     void maybeSavePipelineCache() {
         if (pipelineCache == NULL || pipelineCacheFile == null) return;
         if (!PIPELINE_CACHE_AUTOSAVE) return;
-        if (System.nanoTime() - pipelineCacheLastSaveNanos < 30_000_000_000L) return;
-        try (MemoryStack stack = stackPush()) {
-            PointerBuffer size = stack.mallocPointer(1);
-            if (vkGetPipelineCacheData(device, pipelineCache, size, null) != VK_SUCCESS) return;
-            pipelineCacheLastSaveNanos = System.nanoTime();
-            if (!pipelineCacheNeedsSave(size.get(0), pipelineCacheSavedBytes)) return;
-        }
-        savePipelineCache();
+        // 代没变就不碰 vkGetPipelineCacheData：没有新管线时没必要每 30 秒向驱动要一遍同一个 blob。
+        if (!pipelineCacheState.needsSave()) return;
+        long now = System.nanoTime();
+        if (now - pipelineCacheLastSaveNanos < 30_000_000_000L) return;
+        pipelineCacheLastSaveNanos = now;
+        savePipelineCache(true);
     }
 
     @Override public void close() {
         if (closed) return; closed = true;
         if (device != null) vkDeviceWaitIdle(device);
         if (device != null && pipelineCache != NULL) {
-            savePipelineCache();
-            flushPipelineCacheWriter();
+            // 先让自动存盘排队的写盘落地；如果那次写失败（代仍留脏），退出时同步再试一次。
+            // 等不到后台任务时不抢着写同一个目标文件，免得旧数据后落地覆盖新数据。
+            boolean flushed = flushPipelineCacheWriter();
+            if (flushed && pipelineCacheState.hasUnsavedWork()) savePipelineCache(false);
             vkDestroyPipelineCache(device, pipelineCache, null);
             pipelineCache = NULL;
         }
