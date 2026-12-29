@@ -447,6 +447,7 @@ final class LavaFlowRenderPipeline implements BackendRenderPipeline {
                     "vkCreateGraphicsPipelines for " + info.name()
                             + " (renderPass=" + renderPass + ", depthVkFormat=" + depthVkFormat
                             + ", colorTargets=" + targets.size() + ", shaders=" + shaderModules.length + ")");
+            device.context().markPipelineCacheDirty();
             long pipelineNanos = System.nanoTime() - pipelineStarted;
             if (pipelineNanos >= 50_000_000L) {
                 System.getLogger("LavaFlow").log(System.Logger.Level.INFO,

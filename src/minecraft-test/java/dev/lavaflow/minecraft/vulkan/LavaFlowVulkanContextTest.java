@@ -5,12 +5,16 @@ import org.junit.jupiter.api.Test;
 import org.lwjgl.vulkan.VkPhysicalDeviceProperties;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.displayAvailable;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.exposeVulkanLoaderToLwjgl;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.restore;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.setSwitches;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -232,13 +236,42 @@ class LavaFlowVulkanContextTest {
     }
 
     @Test
-    void pipelineCacheIsNotRewrittenWhenBytesAreUnchanged() {
-        assertFalse(LavaFlowVulkanContext.pipelineCacheNeedsSave(240578, 240578),
-                "从磁盘载入后字节数未变的缓存不该再写一遍");
-        assertTrue(LavaFlowVulkanContext.pipelineCacheNeedsSave(284697, 240578),
-                "新管线让缓存字节数变化时必须写盘");
-        assertFalse(LavaFlowVulkanContext.pipelineCacheNeedsSave(0, 0),
-                "空缓存不该写盘");
+    void pipelineCacheTracksGenerationsAcrossSaveRetryAndSuccess() throws IOException {
+        LavaFlowVulkanContext.PipelineCacheState state = new LavaFlowVulkanContext.PipelineCacheState();
+        assertFalse(state.needsSave(), "刚载入的缓存没有新管线，不该写盘");
+        assertEquals(-1, state.beginSave(), "干净缓存不应开始写盘");
+        long first = state.markDirty();
+        assertTrue(first > 0, "创建管线成功后代计数必须前进");
+        assertTrue(state.needsSave(), "即使字节数不变，新管线也算脏");
+        assertEquals(first, state.beginSave(), "写盘必须锁定当前代");
+        assertFalse(state.needsSave(), "同一个代已排队写盘时不该重复排队");
+        state.saveFailed(first);
+        assertTrue(state.needsSave(), "写盘失败后必须保留脏标记，供下次重试");
+        long retry = state.beginSave();
+        assertEquals(first, retry, "重试写的是同一个未存盘的代");
+        state.saveSucceeded(retry);
+        assertFalse(state.needsSave(), "写盘成功后该代不再脏");
+        assertFalse(state.hasUnsavedWork(), "写盘成功后退出不应再写一遍");
+        long second = state.markDirty();
+        assertTrue(second > retry, "下一次新管线必须产生新代");
+        assertTrue(state.needsSave(), "新代必须重新写盘");
+
+        Path dir = Files.createTempDirectory("lavaflow-pipeline-cache-test");
+        try {
+            Path target = dir.resolve("cache.bin");
+            Files.write(target, new byte[]{9, 9, 9});
+            LavaFlowVulkanContext.writePipelineCacheFile(target, new byte[]{1, 2, 3, 4});
+            assertArrayEquals(new byte[]{1, 2, 3, 4}, Files.readAllBytes(target),
+                    "原子写必须完整替换旧缓存");
+            try (var entries = Files.list(dir)) {
+                assertEquals(List.of(target), entries.toList(), "写完不应留下临时文件");
+            }
+        } finally {
+            try (var entries = Files.list(dir)) {
+                for (Path entry : entries.toList()) Files.deleteIfExists(entry);
+            }
+            Files.deleteIfExists(dir);
+        }
     }
 
     @Test
