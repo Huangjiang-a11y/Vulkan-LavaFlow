@@ -33,9 +33,9 @@ import java.util.logging.StreamHandler;
  */
 public final class LavaFlowLog {
     /** 放行 {@link #debug}：开发时看细节用，正常启动不开。 */
-    static final boolean VERBOSE = Boolean.getBoolean("lavaflow.logVerbose");
+    static final boolean VERBOSE = flag("lavaflow.logVerbose");
     /** 放行逐通道原始行（默认只在五秒汇总里给聚合结果）。 */
-    static final boolean PASS_RAW = Boolean.getBoolean("lavaflow.logPassRaw");
+    static final boolean PASS_RAW = flag("lavaflow.logPassRaw");
     /** -Dlavaflow.mergeCandidates=true 才报通道合并候选对；与 26.4 同名同义，默认关。 */
     // 启动器会把多行 JVM 参数里的换行拼进同一个 -D 的值（真机 16:48：attachmentGeneral 的值末尾
     // 拖着 "\n-Dlavaflow.mergeCandidates=true"），Boolean.getBoolean 只认整值 "true" 就静默失效。
@@ -52,7 +52,12 @@ public final class LavaFlowLog {
         System.err.println(message);
     }
 
-    private static boolean flag(String key) {
+    /**
+     * Boolean switch that survives the launcher concatenating several JVM arguments into one value:
+     * {@code Boolean.getBoolean} only accepts the whole value equal to "true", so a trailing
+     * {@code "\n-Dlavaflow.other=true"} silently turned the switch off.
+     */
+    public static boolean flag(String key) {
         String v = System.getProperty(key);
         return v != null && v.toLowerCase(java.util.Locale.ROOT).contains("true");
     }
@@ -166,7 +171,7 @@ public final class LavaFlowLog {
         StringBuilder line = new StringBuilder("[lavaflow:config] ");
         int on = 0;
         for (String[] flag : flags) {
-            if (!Boolean.getBoolean(flag[1])) continue;
+            if (!flag(flag[1])) continue;
             if (on++ == 0) line.append("开着的开关: ");
             else line.append(", ");
             line.append(flag[2]).append('(').append(flag[0]).append(')');

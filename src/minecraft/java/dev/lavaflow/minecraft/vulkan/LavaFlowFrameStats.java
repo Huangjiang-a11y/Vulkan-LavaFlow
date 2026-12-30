@@ -14,7 +14,7 @@ import java.util.Map;
  * the only cost on the presentation path is one field read.
  */
 public final class LavaFlowFrameStats {
-    private static final boolean ENABLED = Boolean.getBoolean("lavaflow.frameStats");
+    private static final boolean ENABLED = LavaFlowLog.flag("lavaflow.frameStats");
     private static final System.Logger LOGGER = System.getLogger("LavaFlow");
     private static final int WINDOW = 600;
     // A short rolling window for the F3 line, kept whether or not the periodic report is enabled: the overlay
@@ -36,6 +36,11 @@ public final class LavaFlowFrameStats {
     private static double hotWorstMillis;
     private static boolean hotFirstSeen;
     private static long lastFrameMillis;
+    /**
+     * 超过这个间隔的"帧"不是渲染出来的帧，而是停下来过：暂停菜单、切后台、系统卡住。
+     * 整个丢掉并清空窗口，避免一个几十秒的样本污染接下来 600 帧的均值。
+     */
+    private static final long DISCONTINUITY_NANOS = 1_000_000_000L;
 
     private static final long[] intervals = new long[WINDOW];
     private static int count;
@@ -272,7 +277,7 @@ public final class LavaFlowFrameStats {
     }
     /** 记一笔主机到设备的缓冲上传：{@code writeToBuffer} 与 {@code copyToBuffer} 的实际字节数。 */
     public static void bufferUploaded(long bytes) {
-        if (bytes <= 0) return;
+        if (!ENABLED || bytes <= 0) return;
         uploadCalls++;
         uploadBytes += bytes;
     }
@@ -625,14 +630,25 @@ public final class LavaFlowFrameStats {
     private static synchronized void record() {
         long now = System.nanoTime();
         if (previousFrameNanos != 0) {
-            lastFrameMillis = now - previousFrameNanos;
-            if (count < WINDOW) {
-                intervals[count++] = now - previousFrameNanos;
+            long interval = now - previousFrameNanos;
+            if (interval >= DISCONTINUITY_NANOS) {
+                // 不是一帧：中间停过（暂停、切后台、系统卡顿）。丢掉这个样本，并且整窗清空，
+                // 否则这一个样本会在接下来 WINDOW 帧里一直拖着均值。它也不能进慢帧统计：
+                // 暂停区间必然超过 HOT_FRAME_MILLIS，算进去会把最慢帧永久抬成暂停时长。
+                lastFrameMillis = 0;
+                count = 0;
+                windowFrames = 0;
+                lastReportNanos = now;
             } else {
-                intervals[(int) (totalFrames % WINDOW)] = now - previousFrameNanos;
+                lastFrameMillis = interval;
+                if (count < WINDOW) {
+                    intervals[count++] = interval;
+                } else {
+                    intervals[(int) (totalFrames % WINDOW)] = interval;
+                }
+                totalFrames++;
+                windowFrames++;
             }
-            totalFrames++;
-            windowFrames++;
         }
         previousFrameNanos = now;
         if (lastReportNanos == 0) lastReportNanos = now;
@@ -643,7 +659,7 @@ public final class LavaFlowFrameStats {
         // 慢帧不再每 0.5 秒单独刷一行：记进本窗口，由 report() 汇总成一条。启动与资源上传
         // 那几个几千毫秒的帧很有用，但每隔半秒打一次"这一帧 28ms"只会把汇总埋掉。
         double frameMillis = lastFrameMillis / 1_000_000.0;
-        if (frameMillis >= HOT_FRAME_MILLIS) {
+        if (isHotFrame(lastFrameMillis)) {
             hotFrames++;
             if (frameMillis > hotWorstMillis) hotWorstMillis = frameMillis;
             if (!hotFirstSeen) {
@@ -662,6 +678,12 @@ public final class LavaFlowFrameStats {
     static double framesPerSecond(long frames, long elapsedNanos) {
         if (elapsedNanos <= 0) return 0;
         return frames * 1_000_000_000.0 / elapsedNanos;
+    }
+
+    /** 慢帧统计只接受真实的一帧：暂停/切后台那种超长间隔不能把最慢帧永久抬成暂停时长。 */
+    static boolean isHotFrame(long intervalNanos) {
+        return intervalNanos > 0 && intervalNanos < DISCONTINUITY_NANOS
+                && intervalNanos / 1_000_000.0 >= HOT_FRAME_MILLIS;
     }
 
     /** Frame-timing percentiles for the current report window, in milliseconds. */
@@ -683,10 +705,16 @@ public final class LavaFlowFrameStats {
     private static long directWrites;
     private static long directWritesAtReport;
 
-    public static void mapRecorded() { mapCalls++; }
+    public static void mapRecorded() {
+        if (!ENABLED) return;
+        mapCalls++;
+    }
 
     /** 一笔上传跳过了设备拷贝，直接写进常驻映射。 */
-    public static void directWriteRecorded() { directWrites++; }
+    public static void directWriteRecorded() {
+        if (!ENABLED) return;
+        directWrites++;
+    }
 
     private static void updateReportBaselines() {
         framesAtReport = totalFrames;

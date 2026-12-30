@@ -37,8 +37,15 @@ final class LavaFlowSync {
      */
     static final boolean COPY_BARRIER_EAGER =
             "true".equals(System.getProperty("lavaflow.copyBarrierEager", "false"));
-    /** 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。 */
-    static final boolean SERIALIZE_SUBMIT = Boolean.getBoolean("lavaflow.serializeSubmit");
+    /**
+     * 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。
+     *
+     * <p>每次现读属性而不是存成 {@code static final}：测试要在同一个 JVM 里用
+     * {@code setSwitches} 开关它，缓存成常量后测试改属性也不会生效。
+     */
+    static boolean serializeSubmit() {
+        return LavaFlowLog.flag("lavaflow.serializeSubmit");
+    }
     /**
      * 拷贝前补一条 WAR 屏障：区块重建会把新数据写进上一帧（或本帧更早）的绘制还在读的区域。
      *
@@ -78,7 +85,7 @@ final class LavaFlowSync {
     static void logConfiguration() {
         LavaFlowLog.info("config", "sync copyBarrier=" + (NARROW_BARRIER ? "narrow(legacy)" : "global(" + (COPY_BARRIER_EAGER ? "eager" : "deferred") + ")")
                 + " warBarrier=" + COPY_WAR_BARRIER
-                + " serializeSubmit=" + SERIALIZE_SUBMIT
+                + " serializeSubmit=" + serializeSubmit()
                 + " directWrites=" + DIRECT_WRITES);
     }
 }
