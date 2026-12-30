@@ -216,6 +216,9 @@ public final class LavaFlowFrameStats {
         imageBarriers++;
     }
 
+    /** 目前累计发出的带图片屏障的调用次数，给测试核对单次操作到底发了几条。 */
+    static long imageBarriersTotal() { return imageBarriers; }
+
     /** Counts one call carrying buffer barriers. */
     public static void bufferBarrierRecorded() {
         if (!ENABLED) return;

@@ -238,7 +238,16 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
         encoder.endPassNow();
         encoder.waitFor(acquireSemaphores[acquireSemaphoreIndex]);
         LavaFlowGpuTexture source = (LavaFlowGpuTexture)sourceView.texture();
-        encoder.transition(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        // vkCmdBlitImage 的源布局可以直接是 GENERAL：Main/Color 默认整帧都停在 GENERAL，
+        // 以前每帧转去 TSRC、下一帧开始又转回 GENERAL，白付两条布局转换。已在 GENERAL 时
+        // 只补一条同布局依赖，让之前渲染通道的写入对这次传输读可见，布局本身不动。
+        boolean generalSource = source.layout() == VK_IMAGE_LAYOUT_GENERAL;
+        if (generalSource) {
+            encoder.barrierForBlitSource(source);
+        } else {
+            encoder.transition(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        }
+        int sourceLayout = generalSource ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         long destination = images[currentImage];
         try (MemoryStack stack = stackPush()) {
             // An acquired swapchain image has undefined contents: the previous presentation does not
@@ -264,7 +273,7 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
             blit.dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1);
             blit.dstOffsets(0).set(0, blitHeight, 0);
             blit.dstOffsets(1).set(blitWidth, 0, 1);
-            vkCmdBlitImage(encoder.commandBuffer(), source.handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vkCmdBlitImage(encoder.commandBuffer(), source.handle(), sourceLayout,
                     destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_NEAREST);
 
             VkImageMemoryBarrier.Buffer toPresent = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
