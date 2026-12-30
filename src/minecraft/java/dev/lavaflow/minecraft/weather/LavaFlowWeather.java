@@ -1,5 +1,7 @@
 package dev.lavaflow.minecraft.weather;
 
+import dev.lavaflow.minecraft.MixinPluginUtil;
+
 import java.util.Collection;
 
 /**
@@ -32,10 +34,7 @@ public final class LavaFlowWeather {
 
     /** 解析开关值：缺省关闭，只有 true/1/on/yes 才开启。 */
     public static boolean parseEnabled(String raw) {
-        if (raw == null) return false;
-        String value = raw.trim();
-        return value.equalsIgnoreCase("true") || value.equals("1")
-                || value.equalsIgnoreCase("on") || value.equalsIgnoreCase("yes");
+        return MixinPluginUtil.parseEnabled(raw);
     }
 
     public static boolean propertyEnabled() {
@@ -60,15 +59,7 @@ public final class LavaFlowWeather {
      * 有就返回命中的类名，让插件放弃注入；只按类判断，宁可少优化也不和别人的注入抢同一个方法。
      */
     public static String conflictWith(Collection<String> otherTargets) {
-        if (otherTargets == null) return null;
-        for (String target : otherTargets) {
-            if (target == null) continue;
-            String normalized = target.replace('/', '.');
-            for (String mine : MIXIN_TARGETS) {
-                if (mine.equals(normalized) || normalized.startsWith(mine + "$")) return mine;
-            }
-        }
-        return null;
+        return MixinPluginUtil.conflictsWith(otherTargets, MIXIN_TARGETS);
     }
 
     public static void setStatus(String value) {

@@ -140,12 +140,11 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                         + "nonZeroFirstInstance={2}, multiDrawDirectInterleaved={3}, persistentMapping={4}",
                 features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
                 features.multiDrawDirectInterleaved(), features.persistentMapping());
-        // 第一个提示位决定顶点上传走哪条路：MC 的 StagingBuffer.create 会连同 DeviceFeatures.persistentMapping
-        // 一起读它，为真才选常驻映射的环形缓冲（memcpy 进环形缓冲 + 设备侧 copyToBuffer），为假则用 MC 自身的
-        // CPU staging 缓冲。默认开（真机验收过：70 条 vertex upload copyToBuffer、writeToBuffer 零条），
-        // 两个开关名都认：-Dlavaflow.forceCpuStagingBuffer=true 退回旧路、-Dlavaflow.persistentStaging=true 亦然。
-        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer")
-                || Boolean.getBoolean("lavaflow.persistentStaging");
+        // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping: true (the
+        // default; verified on device: 70 vertex upload copyToBuffer, 0 writeToBuffer) selects
+        // Minecraft's persistently mapped ring buffer, false its CPU staging buffer.
+        // -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
+        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
             case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU -> DeviceType.DISCRETE;
