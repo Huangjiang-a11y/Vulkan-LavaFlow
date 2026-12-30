@@ -61,15 +61,21 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         return java.util.Set.copyOf(out);
     }
     // 26.2 天空合并是真有用的：Sky_disc/Sky_sun/Sky_moon 同附件连续绘制，实测省 load+store。
+    // 12-30 真机 mergeCandidates：Sky_disc -> Sunrise sunset 与 Sky_moon -> Stars 只差
+    // "whitelist(next)"（同样同附件同区域、下一份无清屏），补进默认让整条天空链（含 Sunrise
+    // sunset、Stars）合进同一份通道；Clouds / Particles - Solid / Weather Effect 在雨天帧里
+    // 紧随 Section layers for opaque，候选对依次为 Section->Particles、Particles->Clouds、
+    // Clouds->Weather Effect，同样补上。Cubemap / GUI before blur 不补：标题界面两段之间
+    // 可能有布局转换把挂起通道收掉（26.4 已实测合不上），GUI 开场那对候选前还有 copyToBuffer。
     // 另加 26.4 实测的一对（d2e1a91）：Post pass minecraft:blur/5 -> GUI after blur，
     // 界面模糊链最后一环，每帧合一次省约 0.85ms 的一次整屏 load/store。
     // 注意 26.2 的 resumeIntoPass 只认"下一份"在不在白名单里，所以那一对的下一份 GUI after blur
-    // 也要在白名单里（26.3/26.4 认前后任意一方）。
+    // 也要在白名单里（26.3/26.4 认前后任意一方）；新补的链同理要相邻两份都在名单里。
     // -Dlavaflow.passMergeLabels= 可覆盖（显式空 = 不合并），-Dlavaflow.noPassMerge=true 全关。
     // 12-19 真机：Immediate draw with minecraft:pipeline/entity_translucent -> Blit render target 每帧相邻、可合；
     // 26.2 的 resumeIntoPass 只认"下一份"在白名单里，所以 Blit_render_target 必须一起进默认。
     private static final java.util.Set<String> MERGEABLE =
-            parseMergeableLabels("Sky_disc,Sky_sun,Sky_moon,Section_layers_for_opaque,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Post_pass_minecraft:blur/5,GUI_after_blur");
+            parseMergeableLabels("Sky_disc,Sunrise_sunset,Sky_sun,Sky_moon,Stars,Section_layers_for_opaque,Particles_-_Solid,Clouds,Weather_Effect,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Post_pass_minecraft:blur/5,GUI_after_blur");
 
     private boolean renderPassOpen;
     /** 有缓冲被拷贝写过、但还没发屏障。 */
