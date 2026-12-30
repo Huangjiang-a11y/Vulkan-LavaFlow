@@ -115,7 +115,7 @@ class LavaFlowPassGpuTimingTest {
 
     @Test
     void serializedSubmitStillTimesTheFrameAndPass() throws Exception {
-        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建 GLFW 窗口（本地可用 xvfb-run）");
         assertTrue(LavaFlowFrameStats.enabled(), "-Dlavaflow.frameStats=true 未启用时这条用例没有意义");
         Map<String, String> saved = setSwitches(Map.of(
                 "lavaflow.passGpuTiming", "true",
@@ -124,20 +124,24 @@ class LavaFlowPassGpuTimingTest {
         LavaFlowDevice device = null;
         LavaFlowGpuTexture target = null;
         GpuTextureView view = null;
+        long window = NULL;
         try {
-            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            window = glfwCreateWindow(320, 240, "LavaFlow serialized timing test", NULL, NULL);
+            assertNotEquals(NULL, window, "无法创建 GLFW 窗口");
             exposeVulkanLoaderToLwjgl();
-            device = new LavaFlowDevice();
+            device = new LavaFlowDevice(window, (id, type) -> "");
             assumeTrue(device.context().timestampsSupported(),
                     "该设备的图形队列不报告 timestamp 位数，计时本来就不会有值");
             target = new LavaFlowGpuTexture(device,
                     GpuTexture.USAGE_RENDER_ATTACHMENT | GpuTexture.USAGE_TEXTURE_BINDING,
                     "serialized timing target", GpuFormat.RGBA8_UNORM, SIZE, SIZE, 1, 1);
             view = device.createTextureView(target, 0, 1);
-            RenderPassDescriptor descriptor = RenderPassDescriptor.builder(() -> LABEL)
+            RenderPassDescriptor descriptor = RenderPassDescriptor.create(() -> LABEL)
                     .withColorAttachment(view, Optional.of(new Vector4f(0.0f, 0.0f, 0.0f, 1.0f)))
-                    .withRenderArea(new RenderPass.RenderArea(0, 0, SIZE, SIZE))
-                    .build();
+                    .withRenderArea(new RenderPass.RenderArea(0, 0, SIZE, SIZE));
 
             long gpuSamplesBefore = LavaFlowFrameStats.gpuFramesTotal();
             double gpuMillisBefore = LavaFlowFrameStats.gpuMillisTotal();
@@ -168,8 +172,8 @@ class LavaFlowPassGpuTimingTest {
                 device.completePending();
                 device.close();
             }
+            if (window != NULL) glfwDestroyWindow(window);
             restore(saved);
-            SDL_Quit();
         }
     }
 
