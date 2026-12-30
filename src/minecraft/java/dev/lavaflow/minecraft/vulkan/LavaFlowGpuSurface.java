@@ -249,11 +249,22 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
         encoder.endPassNow();
         encoder.waitFor(acquireSemaphores[acquireSemaphoreIndex]);
         LavaFlowGpuTexture source = (LavaFlowGpuTexture)sourceView.texture();
-        encoder.transitionTo(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        // transitionTo 只排队不发屏障；紧接着录的 blit 就按 TSRC 读源图，屏障必须排在 blit 之前。
-        // 26.3/26.2 一直有这一步，26.4 在转换改成排队式时漏了——Mali 上靠 GENERAL 的宽容蒙过去了，
-        // 但流的顺序本身是错的。flushPendingBarriersOut 空队列直接返回，不带转换的帧不付账。
+        // 先把上一段攒下的转换发完并落定布局，下面才能按当前布局决定走哪条源路径。
         try (MemoryStack stack = stackPush()) { encoder.flushPendingBarriersOut(stack); }
+        boolean generalSource = source.effectiveLayout() == VK_IMAGE_LAYOUT_GENERAL;
+        if (generalSource) {
+            // vkCmdBlitImage 的源布局可以直接是 GENERAL：Main/Color 默认整帧都停在 GENERAL，
+            // 以前每帧转去 TSRC、下一帧开始又转回 GENERAL，白付两条布局转换。这里只补一条同布局
+            // 依赖，让之前渲染通道的写入对这次传输读可见，布局本身不动。
+            encoder.barrierForBlitSource(source);
+        } else {
+            encoder.transitionTo(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            // transitionTo 只排队不发屏障；紧接着录的 blit 就按源布局读源图，屏障必须排在 blit 之前。
+            // 26.3/26.2 一直有这一步，26.4 在转换改成排队式时漏了——Mali 上靠 GENERAL 的宽容蒙过去了，
+            // 但流的顺序本身是错的。flushPendingBarriersOut 空队列直接返回，不带转换的帧不付账。
+            try (MemoryStack stack = stackPush()) { encoder.flushPendingBarriersOut(stack); }
+        }
+        int sourceLayout = generalSource ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         long destination = images[currentImage];
         // Get current tracked layout for this swapchain image (-1 = first use -> UNDEFINED)
         int currentLayout = swapchainImageLayouts[currentImage];
@@ -280,7 +291,7 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
             blit.dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0).layerCount(1);
             blit.dstOffsets(0).set(0, blitHeight, 0);
             blit.dstOffsets(1).set(blitWidth, 0, 1);
-            vkCmdBlitImage(encoder.commandBuffer(), source.handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vkCmdBlitImage(encoder.commandBuffer(), source.handle(), sourceLayout,
                     destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, blit, VK_FILTER_NEAREST);
 
             VkImageMemoryBarrier.Buffer toPresent = VkImageMemoryBarrier.calloc(1, stack).sType$Default()

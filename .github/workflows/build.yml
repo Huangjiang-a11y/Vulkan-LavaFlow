@@ -202,6 +202,22 @@ jobs:
             || { echo "::error::the descriptor path test failed"; exit 1; }
           echo "descriptor path test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
+      # 交换链 blit 的源布局快速路径同样需要显示服务器、交换链和验证层；跳过也是绿的。
+      - name: Assert the swapchain blit layout test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.LavaFlowSwapchainBlitTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          for method in sourceAlreadyInGeneralBlitsWithoutTransferSrcTransition \
+                        nonGeneralSourceStillTransitionsThroughTransferSrc; do
+            grep -q "testcase name=\"$method" "$report" \
+              || { echo "::error::$method did not run"; exit 1; }
+          done
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the swapchain blit layout test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the swapchain blit layout test failed"; exit 1; }
+          echo "swapchain blit layout test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
       # 布尔开关解析的边界用例：启动器拼参数时换行不能让已开的开关静默失效。
       - name: Assert the log flag parsing test ran rather than skipped
         run: |

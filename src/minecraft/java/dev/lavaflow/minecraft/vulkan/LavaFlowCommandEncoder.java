@@ -1130,6 +1130,30 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         texture.pendingLayout(targetLayout);
     }
 
+    /**
+     * Makes earlier writes to {@code texture} visible to a transfer read without changing its layout.
+     * vkCmdBlitImage accepts GENERAL as its source layout, so a texture already there needs only this
+     * same-layout dependency instead of the GENERAL->TRANSFER_SRC round trip.
+     */
+    void barrierForBlitSource(LavaFlowGpuTexture texture) {
+        if (texture.isClosed()) return;
+        endPassNow();
+        try (MemoryStack stack = stackPush()) {
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
+                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(texture.handle())
+                    .srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
+            barrier.subresourceRange().aspectMask(LavaFlowVk.aspect(texture.getFormat()))
+                    .baseMipLevel(0).levelCount(texture.getMipLevels())
+                    .baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
+            pipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    stack, null, null, barrier);
+            LavaFlowFrameStats.barrierRecorded();
+        }
+    }
+
     @Override public void clearColorTexture(GpuTexture gpuTexture, Vector4fc color) {
         LavaFlowRenderPass suspended = beginExclusiveCommand("clearColorTexture");
         try {
