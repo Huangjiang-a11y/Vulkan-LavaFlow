@@ -781,6 +781,30 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         texture.layout(targetLayout);
     }
 
+    /**
+     * 让此前对 {@code texture} 的写入对一次传输读可见，但不改变它的布局。
+     * vkCmdBlitImage 的源布局可以直接用 GENERAL；图本来就在那里时只发这一条同布局依赖，
+     * 省掉 GENERAL->TRANSFER_SRC 再转回来的往返（与 26.4/26.3 同源）。
+     */
+    void barrierForBlitSource(LavaFlowGpuTexture texture) {
+        if (texture.isClosed()) return;
+        flushPendingBarriersOut();
+        try (MemoryStack stack = stackPush()) {
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
+                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(texture.handle())
+                    .srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
+            barrier.subresourceRange().aspectMask(LavaFlowVk.aspect(texture.getFormat()))
+                    .baseMipLevel(0).levelCount(texture.getMipLevels())
+                    .baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
+            pipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    stack, null, null, barrier);
+            LavaFlowFrameStats.barrierRecorded();
+        }
+    }
+
     /** 把通道外攒下的转换一次发完：同 (源阶段, 目的阶段) 的合成一条 vkCmdPipelineBarrier。 */
     /** 布局名，只给诊断行用——报告里出现裸整数（1000001002 之类）读不出含义。 */
     /** 白名单比对：空格与下划线视为同一种分隔（"Sky disc" ≡ "Sky_disc"）。
