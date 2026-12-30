@@ -184,11 +184,6 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             this.hash = 31 * (31 * (31 * Long.hashCode(renderPass) + Arrays.hashCode(this.views)) + width) + height;
         }
 
-        boolean contains(long view) {
-            for (long candidate : views) if (candidate == view) return true;
-            return false;
-        }
-
         @Override public int hashCode() { return hash; }
         @Override public boolean equals(Object other) {
             return other instanceof LegacyFramebufferKey key && renderPass == key.renderPass

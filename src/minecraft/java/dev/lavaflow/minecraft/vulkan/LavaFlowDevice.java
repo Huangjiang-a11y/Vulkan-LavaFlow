@@ -151,22 +151,10 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
                 blazeLimits.maxDrawIndirectDrawCount(), features.multiDrawDirectInterleaved(),
                 features.persistentMapping());
-        // 第一个提示位决定顶点上传走哪条路：StagingBuffer.create 会连同 DeviceFeatures.persistentMapping
-        // 一起读它，为真才选常驻映射的环形缓冲；为假则 MC 用自身的 CPU staging 缓冲，每次上传都走
-        // writeToBuffer——一次临时分配加一次设备侧拷贝。LavaFlow 的可映射内存是 HOST_COHERENT，理论上
-        // 环形缓冲更省；但第一次开着它跑的那局进世界几秒就丢了设备，成因尚未定位，所以默认关，
-        // -Dlavaflow.persistentStaging=true 是那次 A/B 的开关。
-        // 第三位 isExplicitDepthRequired 保持 false：描述的"通道没有深度附件"正是 LavaFlow 的
-        // 旧通道路径接受的形态；第四位 multiDrawIndirectHasKnownIssues 在设备没有原生
-        // multiDrawIndirect 且未开启模拟时为 true，由它拦住间接地形路。
-        // 默认让 MC 走常驻映射的环形缓冲（快路）：只有这一位为 true 且 DeviceFeatures.persistentMapping
-        // 也为 true，StagingBuffer 才会选它；否则每笔顶点上传都走 MC 自己的 CPU 暂存缓冲，一次临时分配
-        // 加一次设备侧拷贝。26.4 曾因怀疑它与设备丢失有关而收回默认，后查明真凶是纹理视图缓存
-        // （26.3/26.2 从无此物，见 33650dc 那条回退），故两边统一恢复为默认开。
-        // 退回旧路：-Dlavaflow.forceCpuStagingBuffer=true（26.3 发布过的开关名），
-        // -Dlavaflow.persistentStaging=true 亦认（26.4 用的名字，显式置 true 即维持默认）。
-        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer")
-                || Boolean.getBoolean("lavaflow.persistentStaging");
+        // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping: true (the
+        // default) selects Minecraft's persistently mapped ring buffer, false its CPU staging buffer.
+        // -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
+        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
         boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
@@ -199,11 +187,10 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 // route them onto paths that cannot run. LavaFlow identifies itself in driverInfo.
                 "Vulkan", limits.timestampPeriod(), blazeLimits, features,
                 Set.copyOf(backendExtensions),
-                // The third 26.3 field (isExplicitDepthRequired) stays false: LavaFlow's legacy
-                // render-pass path accepts a pass with no depth attachment. The fourth,
-                // multiDrawIndirectHasKnownIssues, is true when the device lacks native
-                // multiDrawIndirect: the limit is reported raw, so this hint is what keeps Minecraft off
-                // the indirect terrain path whose commands LavaFlow would have to read back and expand.
+                // writeToBufferIsSlow / anisotropyHasKnownIssues / isExplicitDepthRequired /
+                // multiDrawIndirectHasKnownIssues. The last is true when the device lacks native
+                // multiDrawIndirect: the limit is reported raw, so this hint keeps Minecraft off the
+                // indirect terrain path whose commands LavaFlow would have to read back and expand.
                 new HintsAndWorkarounds(writeToBufferIsSlow, false, false, multiDrawIndirectHasKnownIssues), type);
         LOGGER.log(System.Logger.Level.INFO, "LavaFlow hints: writeToBufferIsSlow=" + writeToBufferIsSlow
                 + ", anisotropyHasKnownIssues=false,"

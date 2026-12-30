@@ -158,7 +158,7 @@ public final class LavaFlowLog {
             {"watchUploads", "lavaflow.watchUploads", "上传自检"},
             {"narrowBarrier", "lavaflow.narrowBarrier", "旧式窄屏障"},
             {"serializeSubmit", "lavaflow.serializeSubmit", "串行提交"},
-            {"skipRepeatDepthClear", "lavaflow.skipRepeatDepthClear", "跳过重复深度清屏"},
+            {"noSkipRepeatDepthClear", "lavaflow.noSkipRepeatDepthClear", "关闭跳过重复深度清屏"},
             {"noTransitionBatch", "lavaflow.noTransitionBatch", "关闭转换合批"},
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并诊断"},
             {"minimalExtensions", "lavaflow.minimalExtensions", "最少扩展(仅当前版本核心)"},
