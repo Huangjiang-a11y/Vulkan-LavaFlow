@@ -157,9 +157,9 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
                 blazeLimits.maxDrawIndirectDrawCount(), features.multiDrawDirectInterleaved(),
                 features.persistentMapping());
-        // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping to choose
-        // between Minecraft's persistently mapped ring buffer (false, the default) and its CPU staging
-        // buffer (true). -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
+        // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping: true (the
+        // default) selects Minecraft's persistently mapped ring buffer, false its CPU staging buffer.
+        // -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
         boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
         boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
