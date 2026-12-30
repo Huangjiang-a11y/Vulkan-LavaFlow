@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.feature.ShadowFeatureRenderer.Submit;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.phys.AABB;
+import org.joml.Math;
 import org.joml.Matrix4fc;
 
 /**
