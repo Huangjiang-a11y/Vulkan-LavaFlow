@@ -303,7 +303,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     "The graphics queue reports no timestamp bits, so the report will carry no gpu_ms");
         }
         passTimingEnabled = context.timestampsSupported() && LavaFlowFrameStats.enabled()
-                && "true".equalsIgnoreCase(System.getProperty("lavaflow.passGpuTiming", "false"));
+                && LavaFlowLog.flag("lavaflow.passGpuTiming");
         if (passTimingEnabled) {
             LOGGER.log(System.Logger.Level.INFO, "Per-pass GPU timing is on: every pass now carries a "
                     + "completion timestamp, which costs a few percent of GPU time on a tiler");

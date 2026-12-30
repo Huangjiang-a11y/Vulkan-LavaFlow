@@ -33,9 +33,9 @@ import java.util.logging.StreamHandler;
  */
 public final class LavaFlowLog {
     /** 放行 {@link #debug}：开发时看细节用，正常启动不开。 */
-    static final boolean VERBOSE = Boolean.getBoolean("lavaflow.logVerbose");
+    static final boolean VERBOSE = flag("lavaflow.logVerbose");
     /** 放行逐通道原始行（默认只在五秒汇总里给聚合结果）。 */
-    static final boolean PASS_RAW = Boolean.getBoolean("lavaflow.logPassRaw");
+    static final boolean PASS_RAW = flag("lavaflow.logPassRaw");
     /**
      * 三个独立的调试报告开关，互不牵连：
      * <ul>
@@ -45,7 +45,7 @@ public final class LavaFlowLog {
      * </ul>
      * 都默认关；真故障行（通道泄漏、结束通道失败、sync2 回退）不走这些开关。
      */
-    static final boolean DEBUG_BINDS = Boolean.getBoolean("lavaflow.debugBinds");
+    static final boolean DEBUG_BINDS = flag("lavaflow.debugBinds");
     // 启动器会把多行 JVM 参数里的换行拼进同一个 -D 的值（真机 16:48：attachmentGeneral 的值末尾
     // 拖着 "\n-Dlavaflow.mergeCandidates=true"），Boolean.getBoolean 只认整值 "true" 就静默失效。
     // 这里按"值里出现 true"判：跟 passMergeLabels 解析里那段防换行的处理同义。
@@ -61,19 +61,24 @@ public final class LavaFlowLog {
         System.err.println(message);
     }
 
-    private static boolean flag(String key) {
+    /**
+     * Boolean switch that survives the launcher concatenating several JVM arguments into one value:
+     * {@code Boolean.getBoolean} only accepts the whole value equal to "true", so a trailing
+     * {@code "\n-Dlavaflow.other=true"} silently turned the switch off.
+     */
+    public static boolean flag(String key) {
         String v = System.getProperty(key);
         return v != null && v.toLowerCase(java.util.Locale.ROOT).contains("true");
     }
-    static final boolean LOG_PACK = Boolean.getBoolean("lavaflow.logPack");
+    static final boolean LOG_PACK = flag("lavaflow.logPack");
     /** {@code -Dlavaflow.traceIndirect=true}：逐笔打印间接参数写入与 drawIndexedIndirect 的 slice 范围。 */
-    static final boolean TRACE_INDIRECT = Boolean.getBoolean("lavaflow.traceIndirect");
+    static final boolean TRACE_INDIRECT = flag("lavaflow.traceIndirect");
     /**
      * {@code -Dlavaflow.debugSubpasses=true}：多子通道通道结束时，打出"每个子通道里有哪几条管线、
      * 各画了几笔"。用它分辨"前端根本没画某个子通道"和"画了但结果不对"——OIT 的水发黑就是
      * 卡在这两种可能之间，日志里看不出区别。
      */
-    static final boolean DEBUG_SUBPASSES = Boolean.getBoolean("lavaflow.debugSubpasses");
+    static final boolean DEBUG_SUBPASSES = flag("lavaflow.debugSubpasses");
 
     /**
      * 日志语言：中文或英文，缺省英文。
@@ -195,7 +200,7 @@ public final class LavaFlowLog {
         StringBuilder line = new StringBuilder("[lavaflow:config] ");
         int on = 0;
         for (String[] flag : flags) {
-            if (!Boolean.getBoolean(flag[1])) continue;
+            if (!flag(flag[1])) continue;
             if (on++ == 0) line.append("开着的开关: ");
             else line.append(", ");
             line.append(flag[2]).append('(').append(flag[0]).append(')');
