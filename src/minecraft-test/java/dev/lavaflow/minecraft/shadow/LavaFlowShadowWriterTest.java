@@ -118,11 +118,10 @@ class LavaFlowShadowWriterTest {
         final List<int[]> attributes = new ArrayList<>();
 
         @Override
-        public VertexConsumer addVertex(float x, float y, float z, int color, float u, float v,
-                                        int overlay, int light, float normalX, float normalY, float normalZ) {
+        public void addVertex(float x, float y, float z, int color, float u, float v,
+                              int overlay, int light, float normalX, float normalY, float normalZ) {
             positions.add(new float[] {x, y, z, u, v, normalX, normalY, normalZ});
             attributes.add(new int[] {color, overlay, light});
-            return this;
         }
 
         @Override public VertexConsumer addVertex(float x, float y, float z) {
