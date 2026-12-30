@@ -229,6 +229,8 @@ public final class LavaFlowLog {
                 .append(dev.lavaflow.minecraft.blur.LavaFlowBlur.status());
         line.append("；雨天优化(fastWeather)=")
                 .append(dev.lavaflow.minecraft.weather.LavaFlowWeather.status());
+        line.append("；阴影优化(fastShadow)=")
+                .append(dev.lavaflow.minecraft.shadow.LavaFlowShadow.status());
         LOGGER.log(System.Logger.Level.INFO, line.toString());
     }
 
