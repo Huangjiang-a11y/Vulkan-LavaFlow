@@ -68,8 +68,12 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     // -Dlavaflow.passMergeLabels= 可覆盖（显式空 = 不合并），-Dlavaflow.noPassMerge=true 全关。
     // 12-19 真机：Immediate draw with minecraft:pipeline/entity_translucent -> Blit render target 每帧相邻、可合；
     // 26.2 的 resumeIntoPass 只认"下一份"在白名单里，所以 Blit_render_target 必须一起进默认。
+    // 12-31 真机 mergeCandidates（26.2）：夜里天空链实测合上 Sky_disc -> Sunrise sunset -> Sky sun
+    // -> Sky moon -> Stars -> Section layers for opaque，白天稳定帧 merge=6.00；雨天 Particles - Solid
+    // -> Clouds 合上（成对，每帧 +1 次合并）。Weather Effect 不写：挂起后每帧被 copyToBuffer 收掉，
+    // 合不上；Section -> Particles 也常被 clearColorTexture 收掉。
     private static final java.util.Set<String> MERGEABLE =
-            parseMergeableLabels("Sky_disc,Sky_sun,Sky_moon,Section_layers_for_opaque,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Post_pass_minecraft:blur/5,GUI_after_blur");
+            parseMergeableLabels("Sky_disc,Sunrise_sunset,Sky_sun,Sky_moon,Stars,Section_layers_for_opaque,Particles_-_Solid,Clouds,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Post_pass_minecraft:blur/5,GUI_after_blur");
 
     private boolean renderPassOpen;
     /** 有缓冲被拷贝写过、但还没发屏障。 */
