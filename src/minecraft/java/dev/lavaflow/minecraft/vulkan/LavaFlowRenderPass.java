@@ -114,7 +114,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
 
     // 诊断开关：-Dlavaflow.debugDraws=true 时记开头若干帧的间接绘制与地形绘制摘要。
     // 与 26.4 同源；日志行在一帧内有上限，不会刷屏。
-    private static final boolean DEBUG_DRAWS = Boolean.getBoolean("lavaflow.debugDraws");
+    private static final boolean DEBUG_DRAWS = LavaFlowLog.flag("lavaflow.debugDraws");
     private static final java.util.Set<String> SEEN_DRAW_KINDS = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final java.util.Set<String> SEEN_PIPELINES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -223,7 +223,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private int timedPass = -1;
 
     /** 写入型通道收尾把 atlas/Lightmap 落回 SAMPLED；-Dlavaflow.noSampledHandoff=true 可关。 */
-    private static final boolean SAMPLED_HANDOFF = !Boolean.getBoolean("lavaflow.noSampledHandoff");
+    private static final boolean SAMPLED_HANDOFF = !LavaFlowLog.flag("lavaflow.noSampledHandoff");
     private long pendingIndexBuffer;
     private int pendingIndexType = -1;
 
@@ -1309,7 +1309,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
 
     /** -Dlavaflow.forceIndirectSplit=true: always one indirect command per draw, the comparison path. */
     private static boolean forceIndirectSplit() {
-        return Boolean.getBoolean("lavaflow.forceIndirectSplit");
+        return LavaFlowLog.flag("lavaflow.forceIndirectSplit");
     }
 
     /** A command that draws nothing: the CPU expansion drops it instead of recording a no-op. */

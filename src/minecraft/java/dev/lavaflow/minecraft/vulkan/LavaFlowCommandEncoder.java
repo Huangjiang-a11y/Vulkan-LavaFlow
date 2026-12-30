@@ -45,9 +45,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      */
     private boolean inPassBufferWritePending;
     /** 同一批连续转换合成一条屏障（-Dlavaflow.noTransitionBatch=true 退回逐条发）。 */
-    private static final boolean TRANSITION_BATCH = !Boolean.getBoolean("lavaflow.noTransitionBatch");
+    private static final boolean TRANSITION_BATCH = !LavaFlowLog.flag("lavaflow.noTransitionBatch");
     /** 通道外转换的分组发送；-Dlavaflow.noTransitionOutBatch=true 退回逐条。 */
-    private static final boolean TRANSITION_OUT_BATCH = !Boolean.getBoolean("lavaflow.noTransitionOutBatch");
+    private static final boolean TRANSITION_OUT_BATCH = !LavaFlowLog.flag("lavaflow.noTransitionOutBatch");
     private final java.util.List<PendingTransition> transitionBatch = new java.util.ArrayList<>(8);
     // 通道外的转换攒在这里，flush 时按阶段对分组，一组一条 vkCmdPipelineBarrier。
     private final java.util.List<PendingTransition> pendingTransitionsOut = new java.util.ArrayList<>(16);
@@ -59,7 +59,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * {@code -Dlavaflow.passMergeLabels=标签1,标签2}，默认是 Sky + 模糊链 + Immediate→Blit（见 parseMergeableLabels）。26.2 的 Sky_disc 等名字
      * 在 26.3 的 Minecraft 里不存在，照搬白名单等于死代码；候选对由 noteMergeCandidate 报出来再定。
      */
-    private static final boolean PASS_MERGE = !Boolean.getBoolean("lavaflow.noPassMerge");
+    private static final boolean PASS_MERGE = !LavaFlowLog.flag("lavaflow.noPassMerge");
     // 默认空：全量放开在 26.4 真机 15 秒丢设备（VK_ERROR_DEVICE_LOST），窄名单量过也是 0 次合并。
     // 机制保留，白名单用开关开：-Dlavaflow.passMergeLabels=Item in hand,3d crosshair。
     private static final java.util.Set<String> MERGEABLE = parseMergeableLabels();
@@ -123,15 +123,15 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private final java.util.Set<String> mergeKeepNotes = new java.util.HashSet<>();
     /** -Dlavaflow.noMergeAcrossDepthClear=true 退回旧路径（深度清屏收掉挂起合并）。 */
     private static final boolean MERGE_ACROSS_DEPTH_CLEAR =
-            !Boolean.getBoolean("lavaflow.noMergeAcrossDepthClear");
+            !LavaFlowLog.flag("lavaflow.noMergeAcrossDepthClear");
     /**
      * {@code -Dlavaflow.forceIndirectExpand=true}：间接参数不走设备拷贝，直接写进它自己的常驻映射，
      * 绘制时在 CPU 上读出来展开成普通绘制。与 26.4 同源。
      */
-    private static final boolean FORCE_INDIRECT_EXPAND = Boolean.getBoolean("lavaflow.forceIndirectExpand");
+    private static final boolean FORCE_INDIRECT_EXPAND = LavaFlowLog.flag("lavaflow.forceIndirectExpand");
     /** -Dlavaflow.narrowCopyBarrier=true 时把通道外延迟屏障换成精确掩码，用来做 A/B。与 26.4 同源。 */
     private static final boolean NARROW_COPY_BARRIER =
-            Boolean.getBoolean("lavaflow.narrowCopyBarrier");
+            LavaFlowLog.flag("lavaflow.narrowCopyBarrier");
     /** 精确掩码写侧：传输、图形、计算。 */
     private static final int COPY_SRC_STAGES = VK_PIPELINE_STAGE_TRANSFER_BIT
             | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -989,7 +989,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * 切一刀。要跳过必须能证明"这张深度图自上次清屏后没有被任何东西写过"，26.3 没有那个记账
      * （26.4 用 depthClearPassEpoch 做），所以这里干脆不清不跳。
      */
-    private static final boolean SKIP_REPEAT_DEPTH_CLEAR = !Boolean.getBoolean("lavaflow.noSkipRepeatDepthClear");
+    private static final boolean SKIP_REPEAT_DEPTH_CLEAR = !LavaFlowLog.flag("lavaflow.noSkipRepeatDepthClear");
     private long lastDepthCleared;
     /**
      * 上次清深度之后开过几次通道。跳过重复清屏必须带上这一条：两次清之间若开过任何通道
@@ -999,7 +999,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private long depthClearPassEpoch;
     private long renderPassEpoch;
     /** 深度清屏诊断，默认关闭：{@code -Dlavaflow.depthDebug=true} 才打，且只打前若干行。 */
-    private static final boolean DEPTH_DEBUG = Boolean.getBoolean("lavaflow.depthDebug");
+    private static final boolean DEPTH_DEBUG = LavaFlowLog.flag("lavaflow.depthDebug");
     private int depthDebugBudget = 40;
 
     void depthDebug(String message) {

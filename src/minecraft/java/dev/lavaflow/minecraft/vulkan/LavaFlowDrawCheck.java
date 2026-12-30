@@ -19,7 +19,7 @@ import java.util.Map;
  * </ul>
  */
 final class LavaFlowDrawCheck {
-    static final boolean ENABLED = Boolean.getBoolean("lavaflow.watchUploads");
+    static final boolean ENABLED = LavaFlowLog.flag("lavaflow.watchUploads");
     private static final int LINE_CAP = 200;
     private static final int VERTEX_STRIDE = 28;
     /** 索引上界折算：6 个索引对 4 个顶点。 */

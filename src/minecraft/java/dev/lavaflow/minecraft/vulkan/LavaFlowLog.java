@@ -62,6 +62,12 @@ public final class LavaFlowLog {
         return v != null && v.toLowerCase(java.util.Locale.ROOT).contains("true");
     }
 
+    /** Default-on counterpart of {@link #flag}: absent stays on, a false anywhere in the value turns it off. */
+    public static boolean flagDefaultTrue(String key) {
+        String v = System.getProperty(key);
+        return v == null || !v.toLowerCase(java.util.Locale.ROOT).contains("false");
+    }
+
     /**
      * 日志语言：中文或英文，缺省英文。取值顺序：-Dlavaflow.lang=zh|zh_cn|en，其次 user.language。
      */

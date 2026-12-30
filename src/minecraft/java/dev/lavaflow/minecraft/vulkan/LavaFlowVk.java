@@ -34,7 +34,7 @@ final class LavaFlowVk {
      * {@code false} turns it off, so a typo cannot silently change the layout.
      */
     private static final boolean SAMPLED_READ_ONLY =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.sampledReadOnlyLayout", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.sampledReadOnlyLayout");
 
     /**
      * 附件一律用 GENERAL 布局（默认开；-Dlavaflow.attachmentGeneral=false 退回专用布局）。
@@ -43,7 +43,7 @@ final class LavaFlowVk {
      * p50 8.2~11.1 ms → 6.4~8.8 ms，fps 90~122 → 113~155（官方 Mali 驱动，同位置 20 秒）。
      */
     private static final boolean ATTACHMENT_GENERAL =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.attachmentGeneral", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.attachmentGeneral");
 
     static boolean attachmentGeneral() { return ATTACHMENT_GENERAL; }
 
@@ -51,7 +51,7 @@ final class LavaFlowVk {
      * 直接在 GENERAL 里清屏/回读（默认开；-Dlavaflow.clearGen=false 退回 TDST 往返的老写法）。与 26.4 同源。
      */
     private static final boolean CLEAR_GEN =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.clearGen", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.clearGen");
 
     static boolean clearGen() { return CLEAR_GEN; }
 

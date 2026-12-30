@@ -33,7 +33,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
     // logs/lavaflow-debug.log。以前是 16 条环形缓冲直接画到 F3 上，每帧被覆盖成一片刷屏，
     // 既看不清也留不下；改成落盘后 F3 只留一行汇总（条数 + 文件路径）。
     // 文件每次启动重建，写满 DEBUG_FILE_CAP 就停写并在末尾留一行说明，避免长时间会话把存储写爆。
-    public static final boolean DEBUG_BUFFERS = Boolean.getBoolean("lavaflow.debugBuffers");
+    public static final boolean DEBUG_BUFFERS = LavaFlowLog.flag("lavaflow.debugBuffers");
     private static final int DEBUG_QUEUE_CAP = 8192;
     private static final int DEBUG_BATCH_MAX = 4096;
     private static final long DEBUG_FILE_CAP = 32L << 20;
@@ -128,7 +128,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // device. Advertising multiDrawDirectInterleaved matters for throughput: it lets callers pack
         // draws into a plain CPU array instead of an indirect-parameter buffer, which on tile-based GPUs
         // is host-visible memory the GPU has to read back once per draw.
-        boolean multiDrawDirectInterleaved = !Boolean.getBoolean("lavaflow.forceNoMultiDrawDirect");
+        boolean multiDrawDirectInterleaved = !LavaFlowLog.flag("lavaflow.forceNoMultiDrawDirect");
         // 26.3 prepended wireframeFillMode to DeviceFeatures; the remaining seven keep their 26.2
         // meaning and values. wireframeFillMode reports the Vulkan fillModeNonSolid capability, which
         // is what actually gates PolygonMode.LINE pipelines in LavaFlowRenderPipeline.
@@ -154,7 +154,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping: true (the
         // default) selects Minecraft's persistently mapped ring buffer, false its CPU staging buffer.
         // -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
-        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
+        boolean writeToBufferIsSlow = !LavaFlowLog.flag("lavaflow.forceCpuStagingBuffer");
         boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
