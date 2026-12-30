@@ -25,7 +25,6 @@ CONFIGS = [
     "src/minecraft/resources/lavaflow-sodium.mixins.json",
     "src/minecraft/resources/lavaflow-blur.mixins.json",
     "src/minecraft/resources/lavaflow-weather.mixins.json",
-    "src/minecraft/resources/lavaflow-shadow.mixins.json",
 ]
 MIXIN_HEADER = re.compile(r"@Mixin\(\s*([A-Za-z0-9_.$]+)\s*\.class")
 TARGETS_ATTR = re.compile(r"@Mixin\(\s*targets\s*=\s*\"([^\"]+)\"")
@@ -41,12 +40,11 @@ ACCESSOR = re.compile(r"@(Accessor|Invoker)\(\s*(?:value\s*=\s*)?\"([^\"]+)\"")
 # when the mixin is applied, which is a startup error.
 ACCESSOR_DECL = re.compile(r"@(Accessor|Invoker)\(\s*(?:value\s*=\s*)?\"([^\"]+)\"\s*\)([^;]{0,200}?)[;)]")
 IMPORT = re.compile(r"^import\s+(?:static\s+)?([A-Za-z0-9_.$]+)\s*;", re.M)
-# 界面模糊/雨天优化/阴影优化的 mixin 由各自插件 getMixins() 动态返回（默认关闭/冲突时取消注入），不在 JSON 的 client 列表里。
+# 界面模糊/雨天优化的 mixin 由各自插件 getMixins() 动态返回（默认关闭/冲突时取消注入），不在 JSON 的 client 列表里。
 # 仍然从插件源码取出这份名单，让下面的目标解析检查覆盖它们。
 DYNAMIC_PLUGINS = [
     "src/minecraft/java/dev/lavaflow/minecraft/blur/LavaFlowBlurMixinPlugin.java",
     "src/minecraft/java/dev/lavaflow/minecraft/weather/LavaFlowWeatherMixinPlugin.java",
-    "src/minecraft/java/dev/lavaflow/minecraft/shadow/LavaFlowShadowMixinPlugin.java",
 ]
 PLUGIN_MIXINS = re.compile(r"\bMIXINS\s*=\s*List\.of\(([^)]*)\)", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
