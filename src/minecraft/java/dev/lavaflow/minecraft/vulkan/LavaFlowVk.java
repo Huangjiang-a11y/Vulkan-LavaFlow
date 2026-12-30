@@ -34,7 +34,7 @@ final class LavaFlowVk {
      * {@code false} turns it off, so a typo cannot silently change the layout.
      */
     private static final boolean SAMPLED_READ_ONLY =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.sampledReadOnlyLayout", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.sampledReadOnlyLayout");
 
     /**
      * 附件一律用 GENERAL 布局（-Dlavaflow.attachmentGeneral=true，默认关，用来量布局转换的代价）。
@@ -44,7 +44,7 @@ final class LavaFlowVk {
      * 空操作。代价是驱动可能因此关掉某些压缩路径，所以默认关、只做 A/B。
      */
     private static final boolean ATTACHMENT_GENERAL =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.attachmentGeneral", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.attachmentGeneral");
 
     static boolean attachmentGeneral() { return ATTACHMENT_GENERAL; }
 
@@ -60,7 +60,7 @@ final class LavaFlowVk {
      * -Dlavaflow.clearGen=false 即可，一行日志里看得见当前是哪种模式。
      */
     private static final boolean CLEAR_GEN =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.clearGen", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.clearGen");
 
     static boolean clearGen() { return CLEAR_GEN; }
 

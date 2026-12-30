@@ -35,7 +35,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
     // logs/lavaflow-debug.log。以前是 16 条环形缓冲直接画到 F3 上，每帧被覆盖成一片刷屏，
     // 既看不清也留不下；改成落盘后 F3 只留一行汇总（条数 + 文件路径）。
     // 文件每次启动重建，写满 DEBUG_FILE_CAP 就停写并在末尾留一行说明，避免长时间会话把存储写爆。
-    public static final boolean DEBUG_BUFFERS = Boolean.getBoolean("lavaflow.debugBuffers");
+    public static final boolean DEBUG_BUFFERS = LavaFlowLog.flag("lavaflow.debugBuffers");
     private static final int DEBUG_QUEUE_CAP = 8192;
     private static final int DEBUG_BATCH_MAX = 4096;
     private static final long DEBUG_FILE_CAP = 32L << 20;
@@ -132,7 +132,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 maxIndirectDraws, (int)limits.maxTexelBufferElements());
         // 多绘制直接路径（CPU 记录数组）是后端自己循环 vkCmdDrawIndexed 模拟的 API，属于
         // LavaFlow 承诺提供的后端能力，不是硬件特性；报 true 让调用方走更省参数缓冲的 CPU 数组路。
-        boolean multiDrawDirectInterleaved = !Boolean.getBoolean("lavaflow.forceNoMultiDrawDirect");
+        boolean multiDrawDirectInterleaved = !LavaFlowLog.flag("lavaflow.forceNoMultiDrawDirect");
         // 26.4-snapshot-5 prepended dxgiSurface to DeviceFeatures; the remaining eight keep their
         // 26.3 meaning and values. dxgiSurface reports whether a D3D12 swapchain can be presented,
         // and LavaFlow only ever presents a plain Vulkan swapchain, so it stays false.
@@ -160,7 +160,7 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
         // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping: true (the
         // default) selects Minecraft's persistently mapped ring buffer, false its CPU staging buffer.
         // -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
-        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
+        boolean writeToBufferIsSlow = !LavaFlowLog.flag("lavaflow.forceCpuStagingBuffer");
         boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;

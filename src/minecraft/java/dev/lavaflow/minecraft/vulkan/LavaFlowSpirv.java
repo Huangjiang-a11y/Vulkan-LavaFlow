@@ -90,7 +90,7 @@ final class LavaFlowSpirv {
      */
     static Downleveled downlevel(ByteBuffer module, int maxVersion) {
         int version = versionOf(module);
-        if (version == 0 || version <= maxVersion || Boolean.getBoolean("lavaflow.noSpirvDowngrade")) {
+        if (version == 0 || version <= maxVersion || LavaFlowLog.flag("lavaflow.noSpirvDowngrade")) {
             return new Downleveled(module, null);
         }
         ByteBuffer source = module.duplicate();

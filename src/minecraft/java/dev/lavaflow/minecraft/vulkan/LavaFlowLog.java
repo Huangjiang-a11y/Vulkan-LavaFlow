@@ -70,6 +70,12 @@ public final class LavaFlowLog {
         String v = System.getProperty(key);
         return v != null && v.toLowerCase(java.util.Locale.ROOT).contains("true");
     }
+
+    /** Default-on counterpart of {@link #flag}: absent stays on, a false anywhere in the value turns it off. */
+    public static boolean flagDefaultTrue(String key) {
+        String v = System.getProperty(key);
+        return v == null || !v.toLowerCase(java.util.Locale.ROOT).contains("false");
+    }
     static final boolean LOG_PACK = flag("lavaflow.logPack");
     /** {@code -Dlavaflow.traceIndirect=true}：逐笔打印间接参数写入与 drawIndexedIndirect 的 slice 范围。 */
     static final boolean TRACE_INDIRECT = flag("lavaflow.traceIndirect");

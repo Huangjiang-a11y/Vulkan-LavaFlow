@@ -374,7 +374,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
             // flag is also set, and none of LavaFlow's targets need it.
             if (!extension.equals("VK_KHR_portability_enumeration")) extensions.add(extension);
         }
-        boolean requested = Boolean.getBoolean("lavaflow.validation");
+        boolean requested = LavaFlowLog.flag("lavaflow.validation");
         boolean validation = requested && instanceLayerAvailable(VK_LAYER_KHRONOS_VALIDATION);
         validationEnabled = validation;
         boolean debugUtils = requested
@@ -394,7 +394,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         }
         if (debugUtils) extensions.add(EXTDebugUtils.VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         instanceApiVersion = probeInstanceApiVersion();
-        boolean minimalExtensions = Boolean.getBoolean("lavaflow.minimalExtensions");
+        boolean minimalExtensions = LavaFlowLog.flag("lavaflow.minimalExtensions");
         if (minimalExtensions) {
             LOGGER.log(System.Logger.Level.INFO,
                     LavaFlowLog.t("lavaflow.minimalExtensions=true：只启用 Vulkan {0}.{1} 核心能力与必需的 surface/swapchain 扩展，禁用可选扩展",
@@ -598,17 +598,17 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         // lavaflow.baselineDevice emulates a device that exposes nothing beyond VK_KHR_swapchain, which is
         // what the ARM64 Android targets report. It exists so the fallback paths can be exercised and
         // profiled on a desktop GPU that would otherwise take every extension path.
-        boolean baselineDevice = Boolean.getBoolean("lavaflow.baselineDevice");
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceDescriptorSets")) pushDescriptors = false;
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceLegacyRenderPass")) dynamicRendering = false;
+        boolean baselineDevice = LavaFlowLog.flag("lavaflow.baselineDevice");
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceDescriptorSets")) pushDescriptors = false;
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceLegacyRenderPass")) dynamicRendering = false;
 
 
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoMultiDrawIndirect")) multiDrawIndirect = false;
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceNoMultiDrawIndirect")) multiDrawIndirect = false;
         // 模拟只改向 Blaze3D 上报的值，不改 multiDrawIndirect 本身：createDevice 仍不会启用设备没有的
         // Vulkan feature，渲染后端也仍按原生能力选择展开/逐条拆分。forceNoMultiDrawIndirect 显式关闭优先。
-        boolean forceNoMultiDrawIndirect = Boolean.getBoolean("lavaflow.forceNoMultiDrawIndirect");
+        boolean forceNoMultiDrawIndirect = LavaFlowLog.flag("lavaflow.forceNoMultiDrawIndirect");
         emulateMultiDrawIndirect = !multiDrawIndirect
-                && Boolean.getBoolean("lavaflow.emulateMultiDrawIndirect")
+                && LavaFlowLog.flag("lavaflow.emulateMultiDrawIndirect")
                 && !forceNoMultiDrawIndirect;
         if (emulateMultiDrawIndirect) {
             LOGGER.log(System.Logger.Level.INFO,
@@ -617,13 +617,13 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         }
         // nonZeroFirstInstance 现在照设备真值报（VkPhysicalDeviceFeatures.drawIndirectFirstInstance），
         // baselineDevice 与下面这个开关都能把它按回旧的 false。
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoNonZeroFirstInstance"))
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceNoNonZeroFirstInstance"))
             drawIndirectFirstInstance = false;
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoVertexAttributeDivisor")) vertexAttributeDivisor = false;
-        if (baselineDevice || Boolean.getBoolean("lavaflow.forceNoFillModeNonSolid")) fillModeNonSolid = false;
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceNoVertexAttributeDivisor")) vertexAttributeDivisor = false;
+        if (baselineDevice || LavaFlowLog.flag("lavaflow.forceNoFillModeNonSolid")) fillModeNonSolid = false;
         // lavaflow.minimalExtensions keeps only core capabilities of the effective Vulkan version;
         // every optional extension path is turned off (including KHR properties2 on 1.0, see createInstance).
-        boolean minimalExtensions = Boolean.getBoolean("lavaflow.minimalExtensions");
+        boolean minimalExtensions = LavaFlowLog.flag("lavaflow.minimalExtensions");
         if (minimalExtensions) {
             pushDescriptors = keepWithMinimalExtensions(true, false, pushDescriptors);
             dynamicRendering = keepWithMinimalExtensions(true, dynamicRenderingCore, dynamicRendering);
@@ -677,7 +677,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     }
 
     private boolean forceLegacyRenderPass() {
-        return Boolean.getBoolean("lavaflow.baselineDevice") || Boolean.getBoolean("lavaflow.forceLegacyRenderPass");
+        return LavaFlowLog.flag("lavaflow.baselineDevice") || LavaFlowLog.flag("lavaflow.forceLegacyRenderPass");
     }
 
     /**
@@ -1266,7 +1266,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
         // 默认开：真机上已确认能稳定进世界（首次图集上传那批 5742 条屏障改走后端堆之后）。
         // -Dlavaflow.sync2=false 退回 1.1 入口。
         return synchronization2 && !forceLegacyRenderPass()
-                && !"false".equals(System.getProperty("lavaflow.sync2"));
+                && LavaFlowLog.flagDefaultTrue("lavaflow.sync2");
     }
 
     /** synchronization2 是核心能力还是扩展——决定调哪个入口。 */
@@ -1629,7 +1629,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
     private long pipelineCacheLastSaveNanos;
     /** -Dlavaflow.pipelineCacheAutosave=false 可关；每帧都要读，所以只查一次系统属性。 */
     private static final boolean PIPELINE_CACHE_AUTOSAVE =
-            Boolean.parseBoolean(System.getProperty("lavaflow.pipelineCacheAutosave", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.pipelineCacheAutosave");
     /** 存盘走后台单线程：vkGetPipelineCacheData 必须在渲染线程（与 vkCreateGraphicsPipelines 外部同步），
      *  但 300KB 的写盘不必占着渲染线程。顺序执行，最后一次写盘生效。 */
     private static final java.util.concurrent.ExecutorService PIPELINE_CACHE_WRITER =
@@ -1737,7 +1737,7 @@ public final class LavaFlowVulkanContext implements AutoCloseable {
      * 于是留着默认开。真要排查问题时可以一键关掉。
      */
     private void createPipelineCache() {
-        if ("false".equalsIgnoreCase(System.getProperty("lavaflow.pipelineCache", "true"))) return;
+        if (!LavaFlowLog.flagDefaultTrue("lavaflow.pipelineCache")) return;
         ByteBuffer initial = null;
         try {
             java.nio.file.Path file = java.nio.file.Path.of(

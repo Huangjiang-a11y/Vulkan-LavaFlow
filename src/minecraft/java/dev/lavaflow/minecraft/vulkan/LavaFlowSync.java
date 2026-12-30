@@ -33,7 +33,7 @@ package dev.lavaflow.minecraft.vulkan;
  */
 final class LavaFlowSync {
     /** 走旧写法：按用途位推出的窄屏障。默认 false，即使用官方那种全局屏障。 */
-    static final boolean NARROW_BARRIER = Boolean.getBoolean("lavaflow.narrowBarrier");
+    static final boolean NARROW_BARRIER = LavaFlowLog.flag("lavaflow.narrowBarrier");
     /**
      * 是否在每笔拷贝后立即发一条全局拷贝屏障（eager）。
      * 默认关闭：拷贝屏障会被攒到下一个落账点合并成一条发（deferred），
@@ -42,7 +42,7 @@ final class LavaFlowSync {
      * <p>如需回到每笔拷贝后立即发屏障，传 {@code -Dlavaflow.copyBarrierEager=true}。
      */
     static final boolean COPY_BARRIER_EAGER =
-            "true".equals(System.getProperty("lavaflow.copyBarrierEager", "false"));
+            LavaFlowLog.flag("lavaflow.copyBarrierEager");
 
     /**
      * 拷贝<b>之前</b>也发一条全局屏障（写后读 / WAR）。
@@ -59,7 +59,7 @@ final class LavaFlowSync {
      * {@code -Dlavaflow.copyWarBarrier=false} 关掉。
      */
     static final boolean COPY_WAR_BARRIER =
-            !"false".equals(System.getProperty("lavaflow.copyWarBarrier", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.copyWarBarrier");
 
     /**
      * 默认开；{@code -Dlavaflow.directWrites=false} 关闭。前端交上来的小段数据（uniform、
@@ -83,7 +83,7 @@ final class LavaFlowSync {
      * 若出现问题仍可用 {@code -Dlavaflow.directWrites=false} 整体关掉。
      */
     static final boolean DIRECT_WRITES =
-            !"false".equals(System.getProperty("lavaflow.directWrites", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.directWrites");
 
     /**
      * 提交后立刻等这一次完成，把在飞提交压到 1（最强排序，代价是不再并行）。
@@ -92,7 +92,7 @@ final class LavaFlowSync {
      * {@code setSwitches} 开关它，缓存成常量后测试改属性也不会生效。
      */
     static boolean serializeSubmit() {
-        return Boolean.getBoolean("lavaflow.serializeSubmit");
+        return LavaFlowLog.flag("lavaflow.serializeSubmit");
     }
 
     /**
@@ -104,7 +104,7 @@ final class LavaFlowSync {
      * 给非 UMA 设备或 UMA 上 directWrites 关闭时强制开启做对照；只对用途位只含
      * {@code INDIRECT_PARAMETERS} 与拷贝位的缓冲生效，复合用途块仍留在 device-local。
      */
-    static final boolean FORCE_INDIRECT_EXPAND = Boolean.getBoolean("lavaflow.forceIndirectExpand");
+    static final boolean FORCE_INDIRECT_EXPAND = LavaFlowLog.flag("lavaflow.forceIndirectExpand");
 
     private LavaFlowSync() {}
 

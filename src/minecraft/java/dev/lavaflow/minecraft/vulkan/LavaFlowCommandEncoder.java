@@ -114,7 +114,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private boolean warBarrierDoneThisFrame;
     /** -Dlavaflow.narrowCopyBarrier=true 时才把拷贝屏障换成精确掩码，用来做 A/B。 */
     private static final boolean NARROW_COPY_BARRIER =
-            Boolean.getBoolean("lavaflow.narrowCopyBarrier");
+            LavaFlowLog.flag("lavaflow.narrowCopyBarrier");
     /**
      * 拷贝屏障的写侧阶段：传输（vkCmdCopyBuffer / vkCmdUpdateBuffer / vkCmdFillBuffer）、
      * 图形（vkCmdClearAttachments）、计算（着色器写入缓冲）。
@@ -147,7 +147,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
 
     // 通道合并：只对白名单里的通道放行（Main 与 Item in hand 的附件集合完全一致）。
     // 真机数据：Item in hand 平均只有一笔绘制，却占整屏颜色+深度的读回写回，约 1.2 ms。
-    private static final boolean PASS_MERGE = !Boolean.getBoolean("lavaflow.noPassMerge");
+    private static final boolean PASS_MERGE = !LavaFlowLog.flag("lavaflow.noPassMerge");
     // 通道合并白名单。默认只放一对：界面模糊链的最后一环 blur/5 -> GUI after blur。
     //
     // 真机实测（2026-12-17，Mali-G76，d2e1a91）：这一对每帧合一次（merge=1.00），
@@ -204,7 +204,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private final java.util.Set<String> mergeKeepNotes = new java.util.HashSet<>();
     /** -Dlavaflow.noMergeAcrossDepthClear=true 退回旧路径（深度清屏收掉挂起合并）。 */
     private static final boolean MERGE_ACROSS_DEPTH_CLEAR =
-            !Boolean.getBoolean("lavaflow.noMergeAcrossDepthClear");
+            !LavaFlowLog.flag("lavaflow.noMergeAcrossDepthClear");
 
     void noteDepthAttachment(long handle) { lastDepthAttachment = handle; }
     private boolean pendingPassDynamic;
@@ -1206,7 +1206,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     }
 
     /** 同一帧内同一张深度图第二次清屏的跳过开关（-Dlavaflow.noSkipRepeatDepthClear=true 退回）。 */
-    private static final boolean SKIP_REPEAT_DEPTH_CLEAR = !Boolean.getBoolean("lavaflow.noSkipRepeatDepthClear");
+    private static final boolean SKIP_REPEAT_DEPTH_CLEAR = !LavaFlowLog.flag("lavaflow.noSkipRepeatDepthClear");
     private long lastDepthCleared;
     /**
      * 上次清屏之后有没有开过渲染通道。

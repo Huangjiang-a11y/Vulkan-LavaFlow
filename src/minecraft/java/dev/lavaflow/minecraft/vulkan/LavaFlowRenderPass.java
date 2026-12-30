@@ -67,7 +67,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
      * 写入型通道收尾把 atlas/Lightmap 落回 SAMPLED。默认开；真机若出现贴图闪烁或布局错乱，
      * 用 {@code -Dlavaflow.noSampledHandoff=true} 关掉，行为退回"等下次采样再拆通道"。
      */
-    private static final boolean SAMPLED_HANDOFF = !Boolean.getBoolean("lavaflow.noSampledHandoff");
+    private static final boolean SAMPLED_HANDOFF = !LavaFlowLog.flag("lavaflow.noSampledHandoff");
     /**
      * 打包开关：设备报了 multiDrawIndirect 就默认开（扩展能力就是"能用就用"），
      * {@code -Dlavaflow.packMultiDraw=false} 可单独关掉做 A/B，true 可强制开。
@@ -111,7 +111,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     // 诊断开关：-Dlavaflow.debugDraws=true 时，开头若干帧里每次间接绘制记一行——当时绑定的管线名、
     // 命令条数、参数缓冲偏移。配合 -Dlavaflow.debugPipelines 打出的声明行，就能把"水面那批用的是
     // 哪条管线、参数从哪个偏移开始"对上号。只在开头若干帧记录，避免刷屏。
-    private static final boolean DEBUG_DRAWS = Boolean.getBoolean("lavaflow.debugDraws");
+    private static final boolean DEBUG_DRAWS = LavaFlowLog.flag("lavaflow.debugDraws");
     /** 每帧把通道序列打出来：标签、颜色附件数/写回数、深度、绘制笔数。 */
     /** 逐通道原始行只在 -Dlavaflow.logPassRaw=true 时打印；聚合进五秒汇总。 */
     /**
@@ -2386,7 +2386,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
 
     /** -Dlavaflow.forceIndirectSplit=true: always one indirect command per draw, the comparison path. */
     private static boolean forceIndirectSplit() {
-        return Boolean.getBoolean("lavaflow.forceIndirectSplit");
+        return LavaFlowLog.flag("lavaflow.forceIndirectSplit");
     }
 
     /** A command that draws nothing: the CPU expansion drops it instead of recording a no-op. */
