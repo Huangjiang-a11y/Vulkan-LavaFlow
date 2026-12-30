@@ -157,23 +157,10 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 features.drawIndirect(), features.multiDrawIndirect(), features.nonZeroFirstInstance(),
                 blazeLimits.maxDrawIndirectDrawCount(), features.multiDrawDirectInterleaved(),
                 features.persistentMapping());
-        // Reported to Minecraft as HintsAndWorkarounds.writeToBufferIsSlow, which StagingBuffer.create
-        // reads together with DeviceFeatures.persistentMapping to choose between its persistently mapped
-        // ring buffer and its CPU staging buffer. (See the argument below for the bytecode: the mapped
-        // path needs this hint true.)
-        //
-        // It defaults to false, i.e. the CPU staging buffer, because the first device run with it enabled
-        // lost the device a few seconds after entering the world and the cause is not yet isolated. An
-        // unverified path does not get to be the default; -Dlavaflow.persistentStaging=true turns it on for
-        // the comparison run that will tell us whether the hint is implicated at all.
-        // 默认让 MC 走常驻映射的环形缓冲（快路）：只有这一位为 true 且 DeviceFeatures.persistentMapping
-        // 也为 true，StagingBuffer 才会选它；否则每笔顶点上传都走 MC 自己的 CPU 暂存缓冲，一次临时分配
-        // 加一次设备侧拷贝。26.4 曾因怀疑它与设备丢失有关而收回默认，后查明真凶是纹理视图缓存
-        // （26.3/26.2 从无此物，见 33650dc 那条回退），故两边统一恢复为默认开。
-        // 退回旧路：-Dlavaflow.forceCpuStagingBuffer=true（26.3 发布过的开关名），
-        // -Dlavaflow.persistentStaging=true 亦认（26.4 用的名字，显式置 true 即维持默认）。
-        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer")
-                || Boolean.getBoolean("lavaflow.persistentStaging");
+        // StagingBuffer.create reads this together with DeviceFeatures.persistentMapping to choose
+        // between Minecraft's persistently mapped ring buffer (false, the default) and its CPU staging
+        // buffer (true). -Dlavaflow.forceCpuStagingBuffer=true forces the slower CPU staging path.
+        boolean writeToBufferIsSlow = !Boolean.getBoolean("lavaflow.forceCpuStagingBuffer");
         boolean multiDrawIndirectHasKnownIssues = !reportedMultiDrawIndirect;
         DeviceType type = switch (context.properties().deviceType()) {
             case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU -> DeviceType.INTEGRATED;
@@ -206,23 +193,10 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
                 // route them onto paths that cannot run. LavaFlow identifies itself in driverInfo.
                 "Vulkan", limits.timestampPeriod(), blazeLimits, features,
                 Set.copyOf(backendExtensions),
-                // The first hint decides where vertex uploads go. StagingBuffer.create reads it together
-                // with DeviceFeatures.persistentMapping and only then picks its persistently mapped ring
-                // buffer; with it false Minecraft uses its CPU staging buffer instead, which calls
-                // writeToBuffer for every upload — a transient allocation plus a device-side copy each
-                // time. LavaFlow's mappable memory is HOST_COHERENT, so the ring buffer is the cheaper
-                // path when it works — but the first device run with it enabled lost the device seconds
-                // after entering the world and the cause is not isolated yet, so it is off by default and
-                // -Dlavaflow.persistentStaging=true is the switch that turns it on for the A/B run.
-                // The third is 26.4's isExplicitDepthRequired: LavaFlow's legacy render-pass path accepts
-                // a pass with no depth attachment, which is exactly the case that hint exists to flag. The
-                // fourth, multiDrawIndirectHasKnownIssues, is true when the device lacks native
-                // multiDrawIndirect and emulation is off: the limit is reported raw, so this hint keeps
-                // Minecraft off the indirect terrain path. With
-                // -Dlavaflow.emulateMultiDrawIndirect=true the report is true/255 and this hint clears.
-                // 26.4-snapshot-5 dropped needsImeFullscreenWorkaround, the one that used to be
-                // first: it flags that the IME needs a fullscreen workaround, a Windows input
-                // concern a Vulkan backend never reports.
+                // writeToBufferIsSlow / anisotropyHasKnownIssues / isExplicitDepthRequired /
+                // multiDrawIndirectHasKnownIssues. The last is true only when the device lacks native
+                // multiDrawIndirect and emulation is off, keeping Minecraft off the indirect terrain
+                // path when the raw device limit is reported.
                 new HintsAndWorkarounds(writeToBufferIsSlow, false, false, multiDrawIndirectHasKnownIssues), type);
         LOGGER.log(System.Logger.Level.INFO, "LavaFlow hints: writeToBufferIsSlow=" + writeToBufferIsSlow
                 + ", anisotropyHasKnownIssues=false,"

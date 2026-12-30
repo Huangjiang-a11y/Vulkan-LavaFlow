@@ -1,5 +1,7 @@
 package dev.lavaflow.minecraft.blur;
 
+import dev.lavaflow.minecraft.MixinPluginUtil;
+
 import java.util.Collection;
 
 /**
@@ -36,10 +38,7 @@ public final class LavaFlowBlur {
 
     /** 解析开关值：缺省关闭，只有 true/1/on/yes 才开启。 */
     public static boolean parseEnabled(String raw) {
-        if (raw == null) return false;
-        String value = raw.trim();
-        return value.equalsIgnoreCase("true") || value.equals("1")
-                || value.equalsIgnoreCase("on") || value.equalsIgnoreCase("yes");
+        return MixinPluginUtil.parseEnabled(raw);
     }
 
     public static boolean propertyEnabled() {
@@ -98,16 +97,8 @@ public final class LavaFlowBlur {
      * 有就返回命中的类名，让插件放弃注入；只按类判断，宁可少优化也不和别人的注入抢同一个方法。
      */
     public static String conflictWith(Collection<String> otherTargets) {
-        if (otherTargets == null) return null;
-        for (String target : otherTargets) {
-            if (target == null) continue;
-            String normalized = target.replace('/', '.');
-            for (String mine : MIXIN_TARGETS) {
-                // 连同嵌套类：改 PostPass$Input/TargetInput 之类的注入也可能改变链的读法。
-                if (mine.equals(normalized) || normalized.startsWith(mine + "$")) return mine;
-            }
-        }
-        return null;
+        // 连同嵌套类：改 PostPass$Input/TargetInput 之类的注入也可能改变链的读法。
+        return MixinPluginUtil.conflictsWith(otherTargets, MIXIN_TARGETS);
     }
 
     /** 首次发现链结构非原版时返回 true，供调用方只记一次日志。 */

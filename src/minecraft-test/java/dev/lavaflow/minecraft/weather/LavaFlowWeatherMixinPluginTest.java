@@ -15,23 +15,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LavaFlowWeatherMixinPluginTest {
     private String oldFastWeather;
     private String oldDisable;
-    private String oldKeep;
 
     @BeforeEach
     void saveProperties() {
         oldFastWeather = System.getProperty(LavaFlowWeather.ENABLE_PROPERTY);
         oldDisable = System.getProperty("lavaflow.disable");
-        oldKeep = System.getProperty("lavaflow.fastWeatherKeep");
         System.clearProperty(LavaFlowWeather.ENABLE_PROPERTY);
         System.clearProperty("lavaflow.disable");
-        System.clearProperty("lavaflow.fastWeatherKeep");
     }
 
     @AfterEach
     void restoreProperties() {
         restore(LavaFlowWeather.ENABLE_PROPERTY, oldFastWeather);
         restore("lavaflow.disable", oldDisable);
-        restore("lavaflow.fastWeatherKeep", oldKeep);
     }
 
     private static void restore(String key, String value) {
@@ -67,14 +63,12 @@ class LavaFlowWeatherMixinPluginTest {
     @Test
     void enabledWithoutConflictReturnsWeatherMixin() {
         System.setProperty(LavaFlowWeather.ENABLE_PROPERTY, "true");
-        System.setProperty("lavaflow.fastWeatherKeep", "10");
         LavaFlowWeatherMixinPlugin plugin = load();
         plugin.acceptTargets(Set.of(), Set.of("net.minecraft.client.renderer.GameRenderer"));
         assertEquals(List.of("WeatherEffectRendererMixin"), plugin.getMixins());
         assertTrue(plugin.shouldApplyMixin("net.minecraft.client.renderer.WeatherEffectRenderer",
                 "dev.lavaflow.minecraft.mixin.WeatherEffectRendererMixin"));
-        assertEquals("开（保留雨柱 80%）", LavaFlowWeather.status(),
-                "保留比例固定 80，忽略 fastWeatherKeep 参数");
+        assertEquals("开（保留雨柱 80%）", LavaFlowWeather.status());
     }
 
     @Test

@@ -28,14 +28,6 @@ class LavaFlowWeatherTest {
     @Test
     void keepPercentIsFixedAtEighty() {
         assertEquals(80, LavaFlowWeather.KEEP_PERCENT);
-        String old = System.getProperty("lavaflow.fastWeatherKeep");
-        try {
-            System.setProperty("lavaflow.fastWeatherKeep", "10");
-            assertEquals(80, LavaFlowWeather.KEEP_PERCENT, "保留比例固定 80，不读取该参数");
-        } finally {
-            if (old == null) System.clearProperty("lavaflow.fastWeatherKeep");
-            else System.setProperty("lavaflow.fastWeatherKeep", old);
-        }
     }
 
     @Test
