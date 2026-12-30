@@ -112,7 +112,7 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
 
     // 诊断开关：-Dlavaflow.debugDraws=true 时记开头若干帧的间接绘制与地形绘制摘要。与 26.4 同源；
     // 26.2 的 uniforms 是按名存的 Map，摘要行按条目打。
-    private static final boolean DEBUG_DRAWS = Boolean.getBoolean("lavaflow.debugDraws");
+    private static final boolean DEBUG_DRAWS = LavaFlowLog.flag("lavaflow.debugDraws");
     private static final java.util.Set<String> SEEN_DRAW_KINDS = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final java.util.Set<String> SEEN_PIPELINES = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -212,7 +212,7 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
     private int timedPass = -1;
 
     /** 写入型通道收尾把 Lightmap/atlas 落回 SAMPLED；-Dlavaflow.noSampledHandoff=true 可关。 */
-    private static final boolean SAMPLED_HANDOFF = !Boolean.getBoolean("lavaflow.noSampledHandoff");
+    private static final boolean SAMPLED_HANDOFF = !LavaFlowLog.flag("lavaflow.noSampledHandoff");
     private long pendingIndexBuffer;
     private int pendingIndexType = -1;
 

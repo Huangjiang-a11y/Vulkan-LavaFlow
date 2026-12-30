@@ -33,17 +33,17 @@ final class LavaFlowVk {
      * {@code false} turns it off, so a typo cannot silently change the layout.
      */
     private static final boolean SAMPLED_READ_ONLY =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.sampledReadOnlyLayout", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.sampledReadOnlyLayout");
 
     /** 附件一律用 GENERAL 布局（默认开；-Dlavaflow.attachmentGeneral=false 退回专用布局）。 */
     private static final boolean ATTACHMENT_GENERAL =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.attachmentGeneral", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.attachmentGeneral");
 
     static boolean attachmentGeneral() { return ATTACHMENT_GENERAL; }
 
     /** 直接在 GENERAL 里清屏/回读（默认开；-Dlavaflow.clearGen=false 退回）。 */
     private static final boolean CLEAR_GEN =
-            !"false".equalsIgnoreCase(System.getProperty("lavaflow.clearGen", "true"));
+            LavaFlowLog.flagDefaultTrue("lavaflow.clearGen");
 
     static boolean clearGen() { return CLEAR_GEN; }
 

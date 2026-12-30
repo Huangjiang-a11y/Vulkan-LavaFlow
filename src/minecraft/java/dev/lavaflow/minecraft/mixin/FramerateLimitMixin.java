@@ -16,7 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(FramerateLimitTracker.class)
 abstract class FramerateLimitMixin {
-    private static final boolean UNLOCKED = Boolean.getBoolean("lavaflow.unlockFramerate");
+    private static final boolean UNLOCKED = dev.lavaflow.minecraft.vulkan.LavaFlowLog.flag("lavaflow.unlockFramerate");
 
     @Inject(method = "getFramerateLimit", at = @At("HEAD"), cancellable = true)
     private void lavaflow$unlockFramerate(CallbackInfoReturnable<Integer> callback) {

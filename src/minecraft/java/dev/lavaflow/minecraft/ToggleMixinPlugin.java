@@ -35,7 +35,7 @@ public abstract class ToggleMixinPlugin implements IMixinConfigPlugin {
         if (!requested()) {
             enabled = false;
             setStatus(defaultOffStatus());
-        } else if (Boolean.getBoolean("lavaflow.disable")) {
+        } else if (dev.lavaflow.minecraft.vulkan.LavaFlowLog.flag("lavaflow.disable")) {
             enabled = false;
             setStatus("关（-Dlavaflow.disable=true）");
         } else {

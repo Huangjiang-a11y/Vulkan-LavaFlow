@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * </ul>
  */
 final class LavaFlowDataWatch {
-    static final boolean ENABLED = Boolean.getBoolean("lavaflow.watchUploads");
+    static final boolean ENABLED = LavaFlowLog.flag("lavaflow.watchUploads");
     private static final int VERTEX_LINE_CAP = 70;
     private static final int INDEX_LINE_CAP = 40;
     private static final int VERTEX_STRIDE = 28;

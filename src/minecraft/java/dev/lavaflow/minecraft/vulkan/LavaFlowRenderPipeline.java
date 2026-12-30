@@ -61,9 +61,9 @@ final class LavaFlowRenderPipeline implements CompiledRenderPipeline, AutoClosea
 
     // 诊断开关：-Dlavaflow.debugPipelines=true 时每条管线创建打一行声明。与 26.4 同源；
     // 26.2 的 RenderPipeline 没有 26.4 那套 CreateInfo，行里只有共有字段（拓扑/剔除/多边形/深度/混合）。
-    private static final boolean DEBUG_PIPELINES = Boolean.getBoolean("lavaflow.debugPipelines");
+    private static final boolean DEBUG_PIPELINES = LavaFlowLog.flag("lavaflow.debugPipelines");
     /** 诊断开关：强制所有管线不剔除，用来二分翻面问题在 cull 一侧还是深度/布局。 */
-    private static final boolean FORCE_NO_CULL = Boolean.getBoolean("lavaflow.noCull");
+    private static final boolean FORCE_NO_CULL = LavaFlowLog.flag("lavaflow.noCull");
     private static final System.Logger LOGGER = System.getLogger("LavaFlow.Pipeline");
 
     /** 管线请求的深度状态，一行里放得下的写法。 */

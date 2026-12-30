@@ -110,7 +110,7 @@ final class LavaFlowGpuSurface implements GpuSurfaceBackend {
             int imageCount = Math.max(3, capabilities.minImageCount());
             if (capabilities.maxImageCount() > 0) imageCount = Math.min(imageCount, capabilities.maxImageCount());
             int presentMode;
-            if (Boolean.getBoolean("lavaflow.forceFifo")) {
+            if (LavaFlowLog.flag("lavaflow.forceFifo")) {
                 presentMode = VK_PRESENT_MODE_FIFO_KHR;
             } else {
                 presentMode = supportedPresentModes.contains(configuration.presentMode())
