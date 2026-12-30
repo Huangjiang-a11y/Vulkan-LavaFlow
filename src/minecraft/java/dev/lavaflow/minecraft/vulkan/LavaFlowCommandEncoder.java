@@ -206,7 +206,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     "The graphics queue reports no timestamp bits, so the report will carry no gpu_ms");
         }
         passTimingEnabled = context.timestampsSupported() && LavaFlowFrameStats.enabled()
-                && "true".equalsIgnoreCase(System.getProperty("lavaflow.passGpuTiming", "false"));
+                && LavaFlowLog.flag("lavaflow.passGpuTiming");
         if (passTimingEnabled) {
             LOGGER.log(System.Logger.Level.INFO, "Per-pass GPU timing is on: every pass now carries a "
                     + "completion timestamp, which costs a few percent of GPU time on a tiler");
@@ -368,8 +368,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     Long.BYTES, VK_QUERY_RESULT_64_BIT);
             if (result != VK_SUCCESS) return;
             // The per-pass durations are deltas from this frame's start; keep the tick so the pass readback
-            // can use it without reading the frame pool a second time.
-            slot.frameStartTicks = values.get(0);
+            // can use it without reading the frame pool a second time. 必须写到 slots[index] 而不是当前
+            // 录制槽 slot：awaitSlotCompletion 在 submit 里 prepareSlot(next) 之后才回读，
+            // 此时 slot 已经指向下一个槽，写错槽会让被回读的槽 frameStartTicks 仍为 -1。
+            slots[index].frameStartTicks = values.get(0);
             long ticks = values.get(1) - values.get(0);
             if (ticks <= 0) return;
             LavaFlowFrameStats.gpuFrameCompleted(ticks * (double) context.timestampPeriod() / 1_000_000.0);
@@ -485,7 +487,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         prepareSlot((slotIndex + 1) % SUBMIT_SLOTS);
         // 官方在提交后立刻 awaitSubmitCompletion(currentSubmitIndex - 2) 把在飞提交压住；这里是更
         // 强的一档：等这一次跑完再返回，于是"上一次提交里写的、下一次提交要读的"绝无重叠可能。
-        if (LavaFlowSync.SERIALIZE_SUBMIT) awaitSlotCompletion(submittedSlot);
+        if (LavaFlowSync.serializeSubmit()) awaitSlotCompletion(submittedSlot);
     }
 
     /** 回收一个已提交的槽：等它的 fence（wait=true）或调用方已确认 signaled，然后还资源、回读时间戳。 */
@@ -525,6 +527,11 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         target.inFlight = false;
         device.completeSubmit(target.batch);
         target.batch = null;
+        // 与 prepareSlot 的槽复用回读保持同一顺序：先读帧起止时间戳，拿到 frameStartTicks，
+        // 再算逐通道耗时。这里漏掉 readGpuTime 时 frameStartTicks 永远是 -1，readPassGpuTimes
+        // 会直接早退，于是 serializeSubmit 下 gpu=- 且 passes=0.0，查询结果也再没人读。
+        target.frameStartTicks = -1;
+        readGpuTime(index);
         readPassGpuTimes(index);
     }
 

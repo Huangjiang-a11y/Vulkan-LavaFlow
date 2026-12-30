@@ -219,6 +219,36 @@ jobs:
             || { echo "::error::the partial-clear churn test failed"; exit 1; }
           echo "partial-clear churn test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
+      # 布尔开关解析的边界用例：启动器拼参数时换行不能让已开的开关静默失效。
+      - name: Assert the log flag parsing test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.LavaFlowLogTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          for method in appendedArgumentStillEnablesTheFlag falseOrMissingIsOff; do
+            grep -q "testcase name=\"$method" "$report" \
+              || { echo "::error::$method did not run"; exit 1; }
+          done
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the log flag test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the log flag test failed"; exit 1; }
+          echo "log flag test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
+      # 帧统计的纯逻辑用例：真实 fps 与慢帧窗口不能被暂停间隔污染。
+      - name: Assert the frame stats test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.LavaFlowFrameStatsTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          for method in fpsIsFramesInWindowOverElapsedTime zeroFramesOrNonPositiveElapsedTimeYieldsZero pauseGapsAreNotCountedAsHotFrames passGeometryStatisticsCountVerticesAndSeparateBudgetSplits multiDrawEmulationIsSeparateFromIndirectCounters; do
+            grep -q "testcase name=\"$method" "$report" \
+              || { echo "::error::$method did not run"; exit 1; }
+          done
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the frame stats test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the frame stats test failed"; exit 1; }
+          echo "frame stats test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
       # 雨天优化的逻辑测试与顶点对拍同样按方法名点名，防止被 assume 跳过或整类没跑却留绿。
       - name: Assert the weather optimization tests ran rather than skipped
         run: |
@@ -255,6 +285,7 @@ jobs:
           report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.LavaFlowPassGpuTimingTest.xml
           test -f "$report" || { echo "::error::$report is missing"; exit 1; }
           for method in aFinishedPassIsTimedOnTheGpu \
+                        serializedSubmitStillTimesTheFrameAndPass \
                         passTimingIsOffUnlessAsked; do
             grep -q "testcase name=\"$method" "$report" \
               || { echo "::error::$method did not run"; exit 1; }

@@ -3,6 +3,7 @@ package dev.lavaflow.minecraft.vulkan;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 五秒窗口真实帧率的计算：窗口内帧数除以实际经过时间。 */
@@ -21,6 +22,16 @@ class LavaFlowFrameStatsTest {
         assertEquals(0.0, LavaFlowFrameStats.framesPerSecond(0, 5_000_000_000L), 0.0);
         assertEquals(0.0, LavaFlowFrameStats.framesPerSecond(10, 0), 0.0);
         assertEquals(0.0, LavaFlowFrameStats.framesPerSecond(10, -5), 0.0);
+    }
+
+    @Test
+    void pauseGapsAreNotCountedAsHotFrames() {
+        assertTrue(LavaFlowFrameStats.isHotFrame(30_000_000L), "30ms 慢帧必须计入慢帧统计");
+        assertTrue(LavaFlowFrameStats.isHotFrame(1_000_000_000L - 1), "刚好低于 1 秒的长帧仍是一帧");
+        assertFalse(LavaFlowFrameStats.isHotFrame(10_000_000L), "10ms 正常帧不应计入慢帧");
+        assertFalse(LavaFlowFrameStats.isHotFrame(1_000_000_000L),
+                "1 秒及以上是暂停/卡顿间隔，不能把最慢帧抬成暂停时长");
+        assertFalse(LavaFlowFrameStats.isHotFrame(0), "没有帧间隔时不应计入慢帧");
     }
 
     @Test

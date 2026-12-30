@@ -30,7 +30,7 @@ LavaFlow 是 Minecraft Blaze3D API 的实验性 **Vulkan 1.0+ 图形后端**：�
 | 组件 | 目标 |
 | --- | --- |
 | Minecraft | 26.2 |
-| 模组加载器 | Fabric Loader 0.19.3 或更高 |
+| 模组加载器 | Fabric Loader 0.20.1 或更高 |
 | Minecraft 运行时 | Java 25 |
 | 图形 API | Vulkan 1.0+ |
 | Sodium（可选） | 0.9.4 及以上（只影响 Sodium 地形路径） |
