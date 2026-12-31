@@ -60,6 +60,8 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private final LavaFlowVulkanContext context;
     // 这些每帧随描述符变化，pass 对象被复用（见 LavaFlowCommandEncoder 的 passPool），所以不能是 final。
     private RenderPassDescriptor descriptor;
+    /** 本通道的名字在 reset 时解析一次：descriptor.label().get() 每份通道会被多处调用。 */
+    private String passLabel = "unnamed";
     private int outputWidth;
     private int outputHeight;
     private long renderPass;
@@ -363,6 +365,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
      */
     LavaFlowRenderPass reset(RenderPassDescriptor descriptor) {
         this.descriptor = descriptor;
+        this.passLabel = resolvePassLabel(descriptor);
         seqDraws = 0;
         seqVertices = 0;
         seqUnknownIndirect = 0;
@@ -814,13 +817,24 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         for (LavaFlowGpuTextureView view : colorViews) {
             if (view == null || view.texture().isClosed()) continue;
             String label = view.texture().label();
-            if (label != null && label.toLowerCase(java.util.Locale.ROOT).contains("atlas")) return true;
+            if (label != null && containsIgnoreCase(label, "atlas")) return true;
+        }
+        return false;
+    }
+
+    /** 大小写无关的子串检查，不分配小写副本。 */
+    private static boolean containsIgnoreCase(String text, String needle) {
+        int n = needle.length();
+        for (int i = text.length() - n; i >= 0; i--) {
+            if (text.regionMatches(true, i, needle, 0, n)) return true;
         }
         return false;
     }
 
     /** 包内可见：编码器要在通道泄漏时把名字打出来。 */
-    String passLabel() {
+    String passLabel() { return passLabel; }
+
+    private static String resolvePassLabel(RenderPassDescriptor descriptor) {
         var label = descriptor.label();
         String value = label == null ? null : label.get();
         return value == null || value.isEmpty() ? "unnamed" : value;

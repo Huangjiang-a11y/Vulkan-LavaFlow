@@ -91,6 +91,49 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
 
     // Pending image layout transitions: (texture, sourceLayout, targetLayout)
     private final java.util.ArrayList<PendingTransition> pendingTransitionsOut = new java.util.ArrayList<>(8);
+    // 分组用的容器跨帧复用，避免每次 flush 都新建列表。
+    private final java.util.ArrayList<java.util.List<PendingTransition>> transitionGroupsOut = new java.util.ArrayList<>();
+    private int[] transitionGroupSrc = new int[8];
+    private int[] transitionGroupDst = new int[8];
+    private final TransitionGroups transitionGroupsIn = new TransitionGroups();
+    private final TransitionGroups transitionGroupsInAtEnd = new TransitionGroups();
+
+    /** 按 (源阶段, 目的阶段) 分组待发转换；容器跨次复用，避免每次 flush 新建列表。 */
+    private static final class TransitionGroups {
+        final java.util.ArrayList<java.util.List<PendingTransition>> groups = new java.util.ArrayList<>();
+        int[] src = new int[8];
+        int[] dst = new int[8];
+        int count;
+
+        void reset() {
+            for (int i = 0; i < count; i++) groups.get(i).clear();
+            count = 0;
+        }
+
+        void group(java.util.List<PendingTransition> pending) {
+            for (PendingTransition pt : pending) {
+                // 入队之后才被关掉的，同样跳过。
+                if (pt.texture.isClosed()) continue;
+                int s = sourceStageForLayout(pt.sourceLayout);
+                int d = destinationStageForLayout(pt.targetLayout);
+                int idx = -1;
+                for (int i = 0; i < count; i++) {
+                    if (src[i] == s && dst[i] == d) { idx = i; break; }
+                }
+                if (idx == -1) {
+                    idx = count++;
+                    if (idx == src.length) {
+                        src = java.util.Arrays.copyOf(src, idx * 2);
+                        dst = java.util.Arrays.copyOf(dst, idx * 2);
+                    }
+                    src[idx] = s;
+                    dst[idx] = d;
+                    if (groups.size() <= idx) groups.add(new java.util.ArrayList<>());
+                }
+                groups.get(idx).add(pt);
+            }
+        }
+    }
     private final java.util.ArrayList<PendingTransition> pendingTransitionsIn = new java.util.ArrayList<>(8);
     /** Simple record for a pending layout transition. */
     private static final class PendingTransition {
@@ -192,10 +235,16 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         return java.util.Set.copyOf(out);
     }
 
-    private static boolean mergeable(String label) {
-        // 空格与下划线视为同一种分隔：有的通道标签同时含空格和真下划线
-        // （"Immediate draw with minecraft:pipeline/entity_translucent"），只在白名单存一种形态永远对不上。
-        return MERGEABLE.contains(label) || MERGEABLE.contains(label.replace(' ', '_'));
+    // 通道标签每帧重复出现：缓存“是否在白名单”的判断，避免为每个名字分配空格->下划线副本。
+    private final java.util.HashMap<String, Boolean> mergeableCache = new java.util.HashMap<>();
+    private boolean mergeable(String label) {
+        Boolean cached = mergeableCache.get(label);
+        if (cached != null) return cached;
+        boolean result = MERGEABLE.contains(label)
+                || (label.indexOf(' ') >= 0 && MERGEABLE.contains(label.replace(' ', '_')));
+        if (mergeableCache.size() >= 4096) mergeableCache.clear();
+        mergeableCache.put(label, result);
+        return result;
     }
 
     private boolean pendingPassEnd;
@@ -1564,6 +1613,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         LavaFlowRenderPass suspended = beginExclusiveCommand("copyBufferToTexture");
         try {
         flushBufferWriteBarrier();
+        noteBufferTouched(buffer(source).handle());
         LavaFlowGpuTexture texture = texture(target);
         int dstLayout = LavaFlowVk.copyDstLayout();
         transitionTo(texture, dstLayout);
@@ -1593,6 +1643,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         LavaFlowRenderPass suspended = beginExclusiveCommand("copyTextureToBuffer");
         try {
         flushBufferWriteBarrier();
+        noteBufferTouched(((LavaFlowGpuBuffer) target).handle());
         LavaFlowGpuTexture texture = texture(source);
         boolean keepLayout = LavaFlowVk.clearGen() && texture.effectiveLayout() == VK_IMAGE_LAYOUT_GENERAL;
         if (keepLayout) {
@@ -1939,10 +1990,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         // 空队列上面已返回，所以正常合并路径不受影响。
         endPassNow();
 
-        // Group transitions by (srcStage, dstStage)
-        java.util.List<java.util.List<PendingTransition>> transGroups = new java.util.ArrayList<>();
-        java.util.List<Integer> srcStages = new java.util.ArrayList<>();
-        java.util.List<Integer> dstStages = new java.util.ArrayList<>();
+        // Group transitions by (srcStage, dstStage); containers are reused across flushes.
+        java.util.ArrayList<java.util.List<PendingTransition>> transGroups = transitionGroupsOut;
+        for (int i = 0; i < transGroups.size(); i++) transGroups.get(i).clear();
+        int groupCount = 0;
 
         for (PendingTransition pt : pendingTransitionsOut) {
             // 入队之后才被关掉的，同样跳过。
@@ -1950,21 +2001,29 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             int src = sourceStageForLayout(pt.sourceLayout);
             int dst = destinationStageForLayout(pt.targetLayout);
             int idx = -1;
-            for (int i = 0; i < srcStages.size(); i++) {
-                if (srcStages.get(i) == src && dstStages.get(i) == dst) { idx = i; break; }
+            for (int i = 0; i < groupCount; i++) {
+                if (transitionGroupSrc[i] == src && transitionGroupDst[i] == dst) { idx = i; break; }
             }
-            if (idx == -1) { idx = srcStages.size(); srcStages.add(src); dstStages.add(dst);
-                transGroups.add(new java.util.ArrayList<>()); }
+            if (idx == -1) {
+                idx = groupCount++;
+                if (idx == transitionGroupSrc.length) {
+                    transitionGroupSrc = java.util.Arrays.copyOf(transitionGroupSrc, idx * 2);
+                    transitionGroupDst = java.util.Arrays.copyOf(transitionGroupDst, idx * 2);
+                }
+                transitionGroupSrc[idx] = src;
+                transitionGroupDst[idx] = dst;
+                if (transGroups.size() <= idx) transGroups.add(new java.util.ArrayList<>());
+            }
             transGroups.get(idx).add(pt);
         }
 
         // Allocate all barriers upfront on HEAP (malloc), not stack, to avoid stack overflow
         int totalBarriers = 0;
-        for (java.util.List<PendingTransition> group : transGroups) totalBarriers += group.size();
+        for (int i = 0; i < groupCount; i++) totalBarriers += transGroups.get(i).size();
         if (totalBarriers > 0) {
             VkImageMemoryBarrier.Buffer allBarriers = VkImageMemoryBarrier.calloc(totalBarriers);
             int barrierIdx = 0;
-            for (int g = 0; g < srcStages.size(); g++) {
+            for (int g = 0; g < groupCount; g++) {
                 java.util.List<PendingTransition> group = transGroups.get(g);
                 // Fill barriers for this group
                 for (int i = 0; i < group.size(); i++) {
@@ -1981,11 +2040,12 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 }
                 // Create a proper slice for this group (Vulkan requires position=0, limit=count)
                 VkImageMemoryBarrier.Buffer groupBarriers = allBarriers.slice(barrierIdx - group.size(), group.size());
-                pipelineBarrier(srcStages.get(g), dstStages.get(g), stack, null, null, groupBarriers);
+                pipelineBarrier(transitionGroupSrc[g], transitionGroupDst[g], stack, null, null, groupBarriers);
                 LavaFlowFrameStats.barrierRecorded();
             }
             allBarriers.free();
         }
+        for (int i = 0; i < groupCount; i++) transGroups.get(i).clear();
 
         // 同上：提交不能挂在"这次有屏障要发"上，否则一次空转就丢掉已排队的转换。
         for (PendingTransition pt : pendingTransitionsOut) {
@@ -2057,26 +2117,12 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             return;
         }
 
-        java.util.List<java.util.List<PendingTransition>> transGroups = new java.util.ArrayList<>();
-        java.util.List<Integer> srcStages = new java.util.ArrayList<>();
-        java.util.List<Integer> dstStages = new java.util.ArrayList<>();
+        TransitionGroups scratch = transitionGroupsIn;
+        scratch.reset();
+        scratch.group(pendingTransitionsIn);
 
-        for (PendingTransition pt : pendingTransitionsIn) {
-            // 入队之后才被关掉的，同样跳过。
-            if (pt.texture.isClosed()) continue;
-            int src = sourceStageForLayout(pt.sourceLayout);
-            int dst = destinationStageForLayout(pt.targetLayout);
-            int idx = -1;
-            for (int i = 0; i < srcStages.size(); i++) {
-                if (srcStages.get(i) == src && dstStages.get(i) == dst) { idx = i; break; }
-            }
-            if (idx == -1) { idx = srcStages.size(); srcStages.add(src); dstStages.add(dst);
-                transGroups.add(new java.util.ArrayList<>()); }
-            transGroups.get(idx).add(pt);
-        }
-
-        for (int g = 0; g < srcStages.size(); g++) {
-            java.util.List<PendingTransition> group = transGroups.get(g);
+        for (int g = 0; g < scratch.count; g++) {
+            java.util.List<PendingTransition> group = scratch.groups.get(g);
             VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(group.size(), stack);
             for (int i = 0; i < group.size(); i++) {
                 PendingTransition pt = group.get(i);
@@ -2090,9 +2136,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 barriers.get(i).dstAccessMask(destinationAccessForLayout(pt.targetLayout));
             }
             barriers.flip();
-            pipelineBarrier(srcStages.get(g), dstStages.get(g), stack, null, null, barriers);
+            pipelineBarrier(scratch.src[g], scratch.dst[g], stack, null, null, barriers);
             LavaFlowFrameStats.barrierRecorded();
         }
+        scratch.reset();
 
         if (pendingBufferWriteBarriersIn > 0) {
             // 这里已经不在通道里了（调用点 endPassNow 先 vkCmdEndRenderPass 再调本方法），
@@ -2118,27 +2165,12 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     void flushPendingBarriersInAtEnd(MemoryStack stack) {
         if (pendingTransitionsIn.isEmpty() && pendingBufferWriteBarriersIn == 0) return;
 
-        java.util.List<java.util.List<PendingTransition>> transGroups = new java.util.ArrayList<>();
-        java.util.List<Integer> srcStages = new java.util.ArrayList<>();
-        java.util.List<Integer> dstStages = new java.util.ArrayList<>();
+        TransitionGroups scratch = transitionGroupsInAtEnd;
+        scratch.reset();
+        scratch.group(pendingTransitionsIn);
 
-        for (PendingTransition pt : pendingTransitionsIn) {
-            // 与 flushPendingBarriersIn / flushPendingBarriersOut 一致：入队之后才被关掉的纹理不能再出屏障
-            // （验证层报 pImageMemoryBarriers[i].image Invalid VkImage Object，真机上可能设备丢失）。
-            if (pt.texture.isClosed()) continue;
-            int src = sourceStageForLayout(pt.sourceLayout);
-            int dst = destinationStageForLayout(pt.targetLayout);
-            int idx = -1;
-            for (int i = 0; i < srcStages.size(); i++) {
-                if (srcStages.get(i) == src && dstStages.get(i) == dst) { idx = i; break; }
-            }
-            if (idx == -1) { idx = srcStages.size(); srcStages.add(src); dstStages.add(dst);
-                transGroups.add(new java.util.ArrayList<>()); }
-            transGroups.get(idx).add(pt);
-        }
-
-        for (int g = 0; g < srcStages.size(); g++) {
-            java.util.List<PendingTransition> group = transGroups.get(g);
+        for (int g = 0; g < scratch.count; g++) {
+            java.util.List<PendingTransition> group = scratch.groups.get(g);
             VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(group.size(), stack);
             for (int i = 0; i < group.size(); i++) {
                 PendingTransition pt = group.get(i);
@@ -2152,9 +2184,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 barriers.get(i).dstAccessMask(destinationAccessForLayout(pt.targetLayout));
             }
             barriers.flip();
-            pipelineBarrier(srcStages.get(g), dstStages.get(g), stack, null, null, barriers);
+            pipelineBarrier(scratch.src[g], scratch.dst[g], stack, null, null, barriers);
             LavaFlowFrameStats.barrierRecorded();
         }
+        scratch.reset();
 
         // 缓冲写屏障不在这里发。
         //
