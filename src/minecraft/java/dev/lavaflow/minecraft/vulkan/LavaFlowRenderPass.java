@@ -324,6 +324,9 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
                 encoder.flushPendingDepthClear(sampled);
             }
         }
+        // 附件与采样纹理的转换位置相同（都在同一个 vkCmdBeginRenderPass 之前）且互不依赖，交一批发；
+        // 落在批次外会留在 pendingTransitionsOut 里，下一份通道的 ensureBegun 开头 flush 时反而把
+        // 挂起待合并的上一份通道收掉（26.3 同源写法）。
         encoder.transitionBatchBegin();
         try {
             for (TextureBinding binding : textures.values()) {
@@ -333,14 +336,14 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
                     encoder.transition(sampled, layout);
                 }
             }
+            for (LavaFlowGpuTextureView view : colorViews) {
+                if (view != null) encoder.transition(view.texture(), LavaFlowVk.colorAttachmentLayout());
+            }
+            if (depthView != null) {
+                encoder.transition(depthView.texture(), LavaFlowVk.depthAttachmentLayout());
+            }
         } finally {
             encoder.transitionBatchEnd();
-        }
-        for (LavaFlowGpuTextureView view : colorViews) {
-            if (view != null) encoder.transition(view.texture(), LavaFlowVk.colorAttachmentLayout());
-        }
-        if (depthView != null) {
-            encoder.transition(depthView.texture(), LavaFlowVk.depthAttachmentLayout());
         }
         if (!LAYOUT_DEBUG.isEmpty()) debugValidateLayouts();
         // Outside the render pass on purpose: the timestamps bracket begin..end, and recording them inside
