@@ -786,6 +786,40 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     }
 
     /**
+     * keepLayout 清屏/回读直接在 GENERAL 原地执行时，进入传输前必须把此前对这张图的写入同步到传输阶段。
+     * 旧写法靠 GENERAL->TRANSFER_DST/SRC 的布局转换顺手完成这件事；省掉转换不等于省掉依赖。
+     */
+    private void barrierIntoGeneralTransfer(LavaFlowGpuTexture texture, int transferAccess) {
+        sameLayoutTransferBarrier(texture, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess);
+    }
+
+    /** 传输完成后把写入（清屏）或读取顺序（回读）交给后续命令，等价于旧写法清完转回 GENERAL 的那条屏障。 */
+    private void barrierOutOfGeneralTransfer(LavaFlowGpuTexture texture, int transferAccess) {
+        sameLayoutTransferBarrier(texture, VK_PIPELINE_STAGE_TRANSFER_BIT, transferAccess,
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    }
+
+    private void sameLayoutTransferBarrier(LavaFlowGpuTexture texture, int srcStage, int srcAccess,
+                                            int dstStage, int dstAccess) {
+        if (texture.isClosed()) return;
+        try (MemoryStack stack = stackPush()) {
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
+                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(texture.handle())
+                    .srcAccessMask(srcAccess).dstAccessMask(dstAccess);
+            barrier.subresourceRange().aspectMask(LavaFlowVk.aspect(texture.getFormat()))
+                    .baseMipLevel(0).levelCount(texture.getMipLevels())
+                    .baseArrayLayer(0).layerCount(texture.getDepthOrLayers());
+            pipelineBarrier(srcStage, dstStage, stack, null, null, barrier);
+            LavaFlowFrameStats.barrierRecorded();
+        }
+    }
+
+    /**
      * 让此前对 {@code texture} 的写入对一次传输读可见，但不改变它的布局。
      * vkCmdBlitImage 的源布局可以直接用 GENERAL；图本来就在那里时只发这一条同布局依赖，
      * 省掉 GENERAL->TRANSFER_SRC 再转回来的往返（与 26.4/26.3 同源）。
@@ -900,7 +934,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         closeDeferredPass("clearColorTexture");
         LavaFlowGpuTexture texture = texture(gpuTexture);
         boolean keepLayout = LavaFlowVk.clearGen() && texture.layout() == VK_IMAGE_LAYOUT_GENERAL;
-        if (!keepLayout) {
+        if (keepLayout) {
+            flushPendingBarriersOut();
+            barrierIntoGeneralTransfer(texture, VK_ACCESS_TRANSFER_WRITE_BIT);
+        } else {
             transition(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             flushPendingBarriersOut();
         }
@@ -911,7 +948,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             vkCmdClearColorImage(commandBuffer, texture.handle(),
                     keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
         }
-        if (!keepLayout) restoreSampledLayout(texture);
+        if (keepLayout) barrierOutOfGeneralTransfer(texture, VK_ACCESS_TRANSFER_WRITE_BIT);
+        else restoreSampledLayout(texture);
     }
     @Override public void clearColorAndDepthTextures(GpuTexture color, Vector4fc value, GpuTexture depth, double depthValue) {
         clearColorTexture(color, value); clearDepthTexture(depth, depthValue);
@@ -1063,7 +1101,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         lastDepthCleared = texture.handle();
         depthClearPassEpoch = renderPassEpoch;
         boolean keepLayout = LavaFlowVk.clearGen() && texture.layout() == VK_IMAGE_LAYOUT_GENERAL;
-        if (!keepLayout) {
+        if (keepLayout) {
+            flushPendingBarriersOut();
+            barrierIntoGeneralTransfer(texture, VK_ACCESS_TRANSFER_WRITE_BIT);
+        } else {
             transition(texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             flushPendingBarriersOut();
         }
@@ -1074,7 +1115,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             vkCmdClearDepthStencilImage(commandBuffer, texture.handle(),
                     keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
         }
-        if (!keepLayout) restoreSampledLayout(texture);
+        if (keepLayout) barrierOutOfGeneralTransfer(texture, VK_ACCESS_TRANSFER_WRITE_BIT);
+        else restoreSampledLayout(texture);
     }
 
     @Override public void writeToBuffer(GpuBufferSlice destination, ByteBuffer source) {
@@ -1230,7 +1272,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         flushBufferWriteBarrier();
         LavaFlowGpuTexture texture = texture(source);
         boolean keepLayout = LavaFlowVk.clearGen() && texture.layout() == VK_IMAGE_LAYOUT_GENERAL;
-        if (!keepLayout) {
+        if (keepLayout) {
+            flushPendingBarriersOut();
+            barrierIntoGeneralTransfer(texture, VK_ACCESS_TRANSFER_READ_BIT);
+        } else {
             transition(texture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             flushPendingBarriersOut();
         }
@@ -1242,6 +1287,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     keepLayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     ((LavaFlowGpuBuffer)target).handle(), copy);
         }
+        if (keepLayout) barrierOutOfGeneralTransfer(texture, VK_ACCESS_TRANSFER_READ_BIT);
         restoreSampledLayout(texture);
         if (callback != null) device.afterSubmit(callback);
     }
