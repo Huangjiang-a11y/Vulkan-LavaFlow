@@ -1690,7 +1690,6 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 barriers.get(i).srcAccessMask(sourceAccessForLayout(pt.sourceLayout));
                 barriers.get(i).dstAccessMask(destinationAccessForLayout(pt.targetLayout));
             }
-            barriers.flip();
             pipelineBarrier(srcStages.get(g), dstStages.get(g), stack, null, null, barriers);
             LavaFlowFrameStats.barrierRecorded();
         }
