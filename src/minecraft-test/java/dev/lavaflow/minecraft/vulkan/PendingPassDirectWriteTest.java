@@ -185,7 +185,8 @@ class PendingPassDirectWriteTest {
             depthView.close(); depthView = null;
             color.close(); color = null;
             depth.close(); depth = null;
-            device.completePending();
+            // 资源 close 只是进设备 deferred；device.close() 会先等 encoder 的在飞提交槽落地，
+            // 再回收 deferred，顺序不能反。
             device.close(); device = null;
 
             assertTrue(context.validationMessages().isEmpty(),
@@ -203,7 +204,6 @@ class PendingPassDirectWriteTest {
             if (color != null) color.close();
             if (depth != null) depth.close();
             if (device != null) {
-                device.completePending();
                 device.close();
             }
             restore(saved);
