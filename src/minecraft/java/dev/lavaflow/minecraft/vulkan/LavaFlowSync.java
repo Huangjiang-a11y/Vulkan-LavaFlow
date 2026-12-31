@@ -78,12 +78,27 @@ final class LavaFlowSync {
     static final boolean DIRECT_WRITES =
             LavaFlowLog.flagDefaultTrue("lavaflow.directWrites");
 
+    /**
+     * 挂起待合并通道期间允许未引用过的纯 uniform 缓冲直写（默认关，
+     * {@code -Dlavaflow.pendingPassDirectWrites=true} 打开做 A/B）。上一份通道结束被推迟后，
+     * 下一份同附件通道创建到首次绘制之间 {@code renderPassOpen} 仍为真：此时写 uniform 若回落
+     * 拷贝，{@code copyToBuffer} 会把挂起合并收掉。打开后只放宽非 {@code USAGE_MAP_WRITE} 且
+     * 通过 {@code directWriteReady} 的写入（本帧未被引用、在飞槽未引用），
+     * 直写成功就不收合并；非 UMA 或往已被引用的缓冲写仍回落拷贝，由队列顺序和 WAR 屏障保证。
+     *
+     * <p>每次现读属性，方便测试在同一 JVM 里开关。
+     */
+    static boolean pendingPassDirectWrites() {
+        return LavaFlowLog.flag("lavaflow.pendingPassDirectWrites");
+    }
+
     private LavaFlowSync() {}
 
     static void logConfiguration() {
         LavaFlowLog.info("config", "sync  copyBarrier=" + (NARROW_BARRIER ? "narrow(legacy)" : "global(" + (COPY_BARRIER_EAGER ? "eager" : "deferred") + ")")
                         + " warBarrier=" + COPY_WAR_BARRIER
                         + " serializeSubmit=" + serializeSubmit()
-                        + " directWrites=" + DIRECT_WRITES);
+                        + " directWrites=" + DIRECT_WRITES
+                        + " pendingPassDirectWrites=" + pendingPassDirectWrites());
     }
 }
