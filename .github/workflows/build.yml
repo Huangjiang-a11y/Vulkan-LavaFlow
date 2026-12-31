@@ -472,6 +472,19 @@ jobs:
             || { echo "::error::the direct write pipeline test failed"; exit 1; }
           echo "direct write pipeline test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
 
+      # 挂起合并期间的直写放宽同样需要显示服务器、验证层和帧统计；跳过也是绿的，指名断言方法跑过。
+      - name: Assert the pending pass direct write test ran rather than skipped
+        run: |
+          report=build/test-results/minecraftTest/TEST-dev.lavaflow.minecraft.vulkan.PendingPassDirectWriteTest.xml
+          test -f "$report" || { echo "::error::$report is missing"; exit 1; }
+          grep -q 'testcase name="pendingPassDirectWriteKeepsMergeOnlyForUntouchedUniform' "$report" \
+            || { echo "::error::pendingPassDirectWriteKeepsMergeOnlyForUntouchedUniform did not run"; exit 1; }
+          grep -q 'skipped="0"' "$report" \
+            || { echo "::error::the pending pass direct write test skipped something"; exit 1; }
+          grep -q 'failures="0"' "$report" \
+            || { echo "::error::the pending pass direct write test failed"; exit 1; }
+          echo "pending pass direct write test ran: $(grep -oE 'tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' "$report")"
+
       - name: Upload Fabric mod
         uses: actions/upload-artifact@v6
         with:

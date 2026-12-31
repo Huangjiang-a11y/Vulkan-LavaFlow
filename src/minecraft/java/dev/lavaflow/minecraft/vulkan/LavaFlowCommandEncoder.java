@@ -1190,9 +1190,14 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         // MAP_WRITE）直接写进常驻映射，省掉 staging → vkCmdCopyBuffer → 全局屏障这三步。只在通道外可行，
         // 通道内写常驻内存虽然不犯 Vulkan 的规，但同一块区域可能正被本帧更早的绘读取，
         // 那种情况留给默认路径（拷贝 + WAR 屏障）。
-        if (LavaFlowSync.DIRECT_WRITES && !renderPassOpen
+        // 挂起合并期间（pendingPassEnd）下一份通道对象已创建但尚未 begin，renderPassOpen 为真：
+        // -Dlavaflow.pendingPassDirectWrites=true 时允许直写未被本帧引用、在飞槽未引用的纯 uniform
+        // 缓冲，成功就不收掉合并。MAP_WRITE 的 directWriteReady 恒为真、不看引用记录，不放宽。
+        boolean pendingDirect = renderPassOpen && pendingPassEnd && LavaFlowSync.pendingPassDirectWrites();
+        if (LavaFlowSync.DIRECT_WRITES && (!renderPassOpen || pendingDirect)
                 && destination.buffer() instanceof LavaFlowGpuBuffer mapped
                 && (mapped.usage() & (GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_UNIFORM)) != 0
+                && (!pendingDirect || (mapped.usage() & GpuBuffer.USAGE_MAP_WRITE) == 0)
                 && directWriteReady(mapped)
                 && mapped.writeMappedIfAvailable(destination.offset(), source)) {
             LavaFlowFrameStats.bufferUploaded(size);

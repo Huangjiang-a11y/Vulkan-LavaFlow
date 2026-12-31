@@ -172,6 +172,7 @@ public final class LavaFlowLog {
             {"noSkipRepeatDepthClear", "lavaflow.noSkipRepeatDepthClear", "关闭跳过重复深度清屏"},
             {"noTransitionBatch", "lavaflow.noTransitionBatch", "关闭转换合批"},
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并诊断"},
+            {"pendingPassDirectWrites", "lavaflow.pendingPassDirectWrites", "挂起合并期间直写 uniform"},
             {"minimalExtensions", "lavaflow.minimalExtensions", "最少扩展(仅当前版本核心)"},
         };
         StringBuilder line = new StringBuilder("[lavaflow:config] ");
