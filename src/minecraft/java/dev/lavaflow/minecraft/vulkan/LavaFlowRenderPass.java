@@ -215,6 +215,8 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
     private static final boolean SAMPLED_HANDOFF = !LavaFlowLog.flag("lavaflow.noSampledHandoff");
     private long pendingIndexBuffer;
     private int pendingIndexType = -1;
+    /** 本通道的名字只解析一次：descriptor.label().get() 每份通道会被多处调用。 */
+    private final String passLabel;
 
     private static final class TextureBinding {
         LavaFlowGpuTextureView view;
@@ -230,6 +232,7 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
         this.encoder = encoder;
         this.context = encoder.device().context();
         this.descriptor = descriptor;
+        this.passLabel = resolvePassLabel(descriptor);
         this.maxPassVertices = maxPassVerticesSetting();
 
         List<RenderPassDescriptor.Attachment<Optional<Vector4fc>>> colors = descriptor.colorAttachments();
@@ -442,7 +445,16 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
         for (LavaFlowGpuTextureView view : colorViews) {
             if (view == null || view.texture().isClosed()) continue;
             String label = view.texture().getLabel();
-            if (label != null && label.toLowerCase(java.util.Locale.ROOT).contains("atlas")) return true;
+            if (label != null && containsIgnoreCase(label, "atlas")) return true;
+        }
+        return false;
+    }
+
+    /** 大小写无关的子串检查，不分配小写副本。 */
+    private static boolean containsIgnoreCase(String text, String needle) {
+        int n = needle.length();
+        for (int i = text.length() - n; i >= 0; i--) {
+            if (text.regionMatches(true, i, needle, 0, n)) return true;
         }
         return false;
     }
@@ -459,7 +471,9 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
     }
 
     /** The frontend's name for this pass, used as the key of the per-pass GPU breakdown. */
-    private String passLabel() {
+    private String passLabel() { return passLabel; }
+
+    private static String resolvePassLabel(RenderPassDescriptor descriptor) {
         var label = descriptor.label();
         String value = label == null ? null : label.get();
         return value == null || value.isEmpty() ? "unnamed" : value;
@@ -814,9 +828,21 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
     @Override public void bindTexture(String name, GpuTextureView texture, GpuSampler sampler) {
         if ((texture == null) != (sampler == null)) throw new IllegalArgumentException("Texture and sampler must both be null or non-null");
         if (texture == null) {
-            textures.remove(name);
+            // 名字本来就没绑过（或已解绑）：descriptor 不变，不必置脏。
+            if (textures.remove(name) == null) return;
         } else {
-            textures.put(name, new TextureBinding(view(texture), (LavaFlowGpuSampler)sampler));
+            LavaFlowGpuTextureView boundView = view(texture);
+            LavaFlowGpuSampler boundSampler = (LavaFlowGpuSampler) sampler;
+            TextureBinding existing = textures.get(name);
+            // 前端每笔绘制都会把同一批纹理重新 bind 一遍：视图与采样器都没变时既不分配新
+            // TextureBinding，也不把 descriptor 置脏，后续 pushDescriptors 就能整段跳过。
+            if (existing != null && existing.view == boundView && existing.sampler == boundSampler) return;
+            if (existing != null) {
+                existing.view = boundView;
+                existing.sampler = boundSampler;
+            } else {
+                textures.put(name, new TextureBinding(boundView, boundSampler));
+            }
         }
         descriptorsDirty = true;
     }
@@ -892,7 +918,14 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
         encoder.noteBufferTouched(handle);
         watchedIndexBuffer = (LavaFlowGpuBuffer) buffer;
         int vkType = type == IndexType.SHORT ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        // Same bargain as setVertexBuffer: the request is not hidden from the frontend's counters, only
+        // the redundant vkCmdBindIndexBuffer is dropped. The binding outlives the pass it was recorded
+        // in, so the question goes to the encoder.
+        boolean repeated = LavaFlowElision.INDEX && encoder.indexBound(handle, vkType);
+        LavaFlowFrameStats.indexBufferBindCalled(repeated);
+        if (repeated) return;
         if (begun) {
+            LavaFlowFrameStats.indexBufferBindRecorded();
             encoder.recordIndexBound(handle, vkType);
             vkCmdBindIndexBuffer(encoder.commandBuffer(), handle, 0, vkType);
         } else {
@@ -1175,7 +1208,7 @@ final class LavaFlowRenderPass implements RenderPassBackend, LavaFlowVulkanPass 
     private void pushDescriptors() {
         if (pipeline == null) throw new IllegalStateException("No graphics pipeline is bound");
         ensureBegun();
-        if (!descriptorsDirty) return;
+        if (LavaFlowElision.DESCRIPTORS && !descriptorsDirty) return;
         List<LavaFlowRenderPipeline.Entry> entries = pipeline.entries();
         if (entries.isEmpty()) {
             descriptorsDirty = false;

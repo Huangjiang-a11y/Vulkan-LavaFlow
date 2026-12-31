@@ -151,6 +151,12 @@ public final class LavaFlowFrameStats {
     private static long vertexBufferBindCallsAtReport;
     private static long vertexBufferBindRepeats;
     private static long vertexBufferBindRepeatsAtReport;
+    private static long indexBufferBinds;
+    private static long indexBufferBindsAtReport;
+    private static long indexBufferBindCalls;
+    private static long indexBufferBindCallsAtReport;
+    private static long indexBufferBindRepeats;
+    private static long indexBufferBindRepeatsAtReport;
     private static long passSplits;
     private static long passSplitsAtReport;
     /** 其中由 -Dlavaflow.maxPassVertices=N 的几何预算触发的拆通道次数。 */
@@ -389,6 +395,18 @@ public final class LavaFlowFrameStats {
         vertexBufferBinds++;
     }
 
+    /** Same bargain as {@link #vertexBufferBindCalled}: requests count, repeated ones separately. */
+    public static void indexBufferBindCalled(boolean repeated) {
+        if (!ENABLED) return;
+        indexBufferBindCalls++;
+        if (repeated) indexBufferBindRepeats++;
+    }
+
+    public static void indexBufferBindRecorded() {
+        if (!ENABLED) return;
+        indexBufferBinds++;
+    }
+
     /**
      * Counts one render-pass split forced by a sampled-texture transition: the pass is ended, the textures
      * are transitioned, and the pass is begun again. On a tiled GPU an end/begin pair is a tile flush and
@@ -537,6 +555,12 @@ public final class LavaFlowFrameStats {
     static long vertexBufferBindCallsTotal() { return vertexBufferBindCalls; }
 
     static long vertexBufferBindRepeatsTotal() { return vertexBufferBindRepeats; }
+
+    static long indexBufferBindsTotal() { return indexBufferBinds; }
+
+    static long indexBufferBindCallsTotal() { return indexBufferBindCalls; }
+
+    static long indexBufferBindRepeatsTotal() { return indexBufferBindRepeats; }
     static long passSplitsTotal() { return passSplits; }
     static long passGeometrySplitsTotal() { return passGeometrySplits; }
     static long gpuFramesTotal() { return gpuFrames; }
@@ -743,6 +767,9 @@ public final class LavaFlowFrameStats {
         vertexBufferBindsAtReport = vertexBufferBinds;
         vertexBufferBindCallsAtReport = vertexBufferBindCalls;
         vertexBufferBindRepeatsAtReport = vertexBufferBindRepeats;
+        indexBufferBindsAtReport = indexBufferBinds;
+        indexBufferBindCallsAtReport = indexBufferBindCalls;
+        indexBufferBindRepeatsAtReport = indexBufferBindRepeats;
         passSplitsAtReport = passSplits;
         passGeometrySplitsAtReport = passGeometrySplits;
         gpuFramesAtReport = gpuFrames;
@@ -810,6 +837,13 @@ public final class LavaFlowFrameStats {
         double vertexRebindRatio = vertexBufferBindCalls == vertexBufferBindCallsAtReport ? 0
                 : (vertexBufferBindRepeats - vertexBufferBindRepeatsAtReport)
                         / (double) (vertexBufferBindCalls - vertexBufferBindCallsAtReport);
+        double indexBindsPerFrame = framesSince == 0 ? 0
+                : (indexBufferBinds - indexBufferBindsAtReport) / (double) framesSince;
+        double indexBindCallsPerFrame = framesSince == 0 ? 0
+                : (indexBufferBindCalls - indexBufferBindCallsAtReport) / (double) framesSince;
+        double indexRebindRatio = indexBufferBindCalls == indexBufferBindCallsAtReport ? 0
+                : (indexBufferBindRepeats - indexBufferBindRepeatsAtReport)
+                        / (double) (indexBufferBindCalls - indexBufferBindCallsAtReport);
         double passSplitsPerFrame = framesSince == 0 ? 0
                 : (passSplits - passSplitsAtReport) / (double) framesSince;
         long geometrySplitsSince = passGeometrySplits - passGeometrySplitsAtReport;
@@ -869,9 +903,11 @@ public final class LavaFlowFrameStats {
             lines.add("[lavaflow:gpu] " + passGpuLine(passesPerFrame, outsideMillisPerFrame));
         }
         lines.add("[lavaflow:draw] " + String.format(
-                "binds=%.1f rebind=%.3f records=%.1f vb=%.1f/%.1f rb=%.3f pushes=%.1f uniform=%.1f",
+                "binds=%.1f rebind=%.3f records=%.1f vb=%.1f/%.1f rb=%.3f ib=%.1f/%.1f rb=%.3f"
+                        + " pushes=%.1f uniform=%.1f",
                 bindsPerFrame, rebindRatio, bindRecordsPerFrame, vertexBindsPerFrame,
-                vertexBindCallsPerFrame, vertexRebindRatio, pushesPerFrame, uniformChangesPerFrame));
+                vertexBindCallsPerFrame, vertexRebindRatio, indexBindsPerFrame, indexBindCallsPerFrame,
+                indexRebindRatio, pushesPerFrame, uniformChangesPerFrame));
         StringBuilder sync = new StringBuilder("[lavaflow:sync] ").append(String.format(
                 "barriers=%.1f (image=%.1f buf=%.1f mem=%.1f) copy=%.1f",
                 barriersPerFrame,
