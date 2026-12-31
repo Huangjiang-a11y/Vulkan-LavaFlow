@@ -226,11 +226,14 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private static final boolean SAMPLED_HANDOFF = !LavaFlowLog.flag("lavaflow.noSampledHandoff");
     private long pendingIndexBuffer;
     private int pendingIndexType = -1;
+    /** 本通道的名字只解析一次：descriptor.label().get() 每份通道会被多处调用。 */
+    private final String passLabel;
 
     LavaFlowRenderPass(LavaFlowCommandEncoder encoder, RenderPassDescriptor descriptor) {
         this.encoder = encoder;
         this.context = encoder.device().context();
         this.descriptor = descriptor;
+        this.passLabel = resolvePassLabel(descriptor);
         this.maxPassVertices = maxPassVerticesSetting();
 
         List<RenderPassDescriptor.Attachment<Optional<Vector4fc>>> colors = descriptor.colorAttachments();
@@ -450,7 +453,16 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         for (LavaFlowGpuTextureView view : colorViews) {
             if (view == null || view.texture().isClosed()) continue;
             String label = view.texture().getLabel();
-            if (label != null && label.toLowerCase(java.util.Locale.ROOT).contains("atlas")) return true;
+            if (label != null && containsIgnoreCase(label, "atlas")) return true;
+        }
+        return false;
+    }
+
+    /** 大小写无关的子串检查，不分配小写副本。 */
+    private static boolean containsIgnoreCase(String text, String needle) {
+        int n = needle.length();
+        for (int i = text.length() - n; i >= 0; i--) {
+            if (text.regionMatches(true, i, needle, 0, n)) return true;
         }
         return false;
     }
@@ -467,7 +479,9 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         else vkCmdEndRenderingKHR(commandBuffer);
     }
 
-    private String passLabel() {
+    private String passLabel() { return passLabel; }
+
+    private static String resolvePassLabel(RenderPassDescriptor descriptor) {
         var label = descriptor.label();
         String value = label == null ? null : label.get();
         return value == null || value.isEmpty() ? "unnamed" : value;
