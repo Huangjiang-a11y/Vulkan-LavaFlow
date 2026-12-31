@@ -318,6 +318,11 @@ public final class LavaFlowFrameStats {
         transitionPairs.merge(layoutShort(from) + "->" + layoutShort(to), 1L, Long::sum);
     }
 
+    /** 测试用：某对布局之间累计的图片屏障数，用来核对同布局依赖没有丢失。 */
+    static long transitionPairTotal(int from, int to) {
+        return transitionPairs.getOrDefault(layoutShort(from) + "->" + layoutShort(to), 0L);
+    }
+
     private static String layoutShort(int layout) {
         return switch (layout) {
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED -> "UNDEF";
