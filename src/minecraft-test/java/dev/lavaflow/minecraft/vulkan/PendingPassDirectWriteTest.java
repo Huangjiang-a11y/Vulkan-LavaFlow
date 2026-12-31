@@ -190,7 +190,6 @@ class PendingPassDirectWriteTest {
             assertEquals(mergesBefore, LavaFlowFrameStats.mergeHitsTotal(),
                     "MAP_WRITE 回落拷贝后必须收掉挂起合并（负面对照）");
 
-            device.completePending();
             dummy.close(); dummy = null;
             switchOff.close(); switchOff = null;
             untouched.close(); untouched = null;
@@ -198,7 +197,8 @@ class PendingPassDirectWriteTest {
             mapWrite.close(); mapWrite = null;
             colorView.close(); colorView = null;
             color.close(); color = null;
-            device.completePending();
+            // 资源 close 只是进设备 deferred；device.close() 会先等 encoder 的在飞提交槽落地，
+            // 再回收 deferred，顺序不能反。
             device.close(); device = null;
 
             assertTrue(context.validationMessages().isEmpty(),
@@ -213,7 +213,6 @@ class PendingPassDirectWriteTest {
             if (colorView != null) colorView.close();
             if (color != null) color.close();
             if (device != null) {
-                device.completePending();
                 device.close();
             }
             if (window != NULL) glfwDestroyWindow(window);
