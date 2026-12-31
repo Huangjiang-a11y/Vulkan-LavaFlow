@@ -15,11 +15,17 @@ import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.exposeVulkanLoad
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.restore;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.setSwitches;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
-import static org.lwjgl.sdl.SDLInit.SDL_INIT_VIDEO;
-import static org.lwjgl.sdl.SDLInit.SDL_Init;
-import static org.lwjgl.sdl.SDLInit.SDL_Quit;
+import static org.lwjgl.glfw.GLFW.GLFW_CLIENT_API;
+import static org.lwjgl.glfw.GLFW.GLFW_NO_API;
+import static org.lwjgl.glfw.GLFW.GLFW_VISIBLE;
+import static org.lwjgl.glfw.GLFW.glfwCreateWindow;
+import static org.lwjgl.glfw.GLFW.glfwDefaultWindowHints;
+import static org.lwjgl.glfw.GLFW.glfwDestroyWindow;
+import static org.lwjgl.glfw.GLFW.glfwWindowHint;
+import static org.lwjgl.system.MemoryUtil.NULL;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -187,15 +193,21 @@ class LavaFlowClearGenBarrierTest {
 
     private static void withDevice(String label, BiConsumer<LavaFlowDevice, CommandEncoderBackend> body)
             throws Exception {
-        assumeTrue(displayAvailable(), "需要显示服务器才能初始化 SDL 视频子系统（本地可用 xvfb-run）");
+        assumeTrue(displayAvailable(), "需要显示服务器才能创建 GLFW 窗口（本地可用 xvfb-run）");
         assertTrue(LavaFlowFrameStats.enabled(), "计数由 -Dlavaflow.frameStats=true 门控，关着时断言恒为 0");
         assertTrue(LavaFlowVk.clearGen(), "正面对照需要默认的 clearGen=true 才会走 keepLayout 路径");
+        LavaFlowTestSupport.ensureGlfw();
         Map<String, String> saved = setSwitches(Map.of("lavaflow.validation", "true"));
+        long window = NULL;
         LavaFlowDevice device = null;
         try {
-            assumeTrue(SDL_Init(SDL_INIT_VIDEO), "SDL 视频子系统初始化失败");
+            glfwDefaultWindowHints();
+            glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+            window = glfwCreateWindow(320, 240, "LavaFlow clearGen barrier test", NULL, NULL);
+            assertNotEquals(NULL, window, "无法创建 GLFW 窗口");
             exposeVulkanLoaderToLwjgl();
-            device = new LavaFlowDevice();
+            device = new LavaFlowDevice(window, (id, type) -> "");
             LavaFlowVulkanContext context = device.context();
             assertTrue(context.validationEnabled(), "lavaflow.validation 未生效，验证层断言没有意义");
             CommandEncoderBackend encoder = device.createCommandEncoder();
@@ -210,8 +222,8 @@ class LavaFlowClearGenBarrierTest {
                 device.completePending();
                 device.close();
             }
+            if (window != NULL) glfwDestroyWindow(window);
             restore(saved);
-            SDL_Quit();
         }
     }
 }
