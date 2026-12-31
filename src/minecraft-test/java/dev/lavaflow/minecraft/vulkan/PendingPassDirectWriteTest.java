@@ -19,7 +19,6 @@ import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.renderer.ShaderDefines;
 import net.minecraft.resources.Identifier;
-import org.joml.Vector4f;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -252,7 +251,8 @@ class PendingPassDirectWriteTest {
 
     private static RenderPassDescriptor descriptor(GpuTextureView colorView, String label) {
         return RenderPassDescriptor.create(() -> label)
-                .withColorAttachment(colorView, Optional.of(new Vector4f(0, 0, 0, 1)))
+                // 不带清屏值：B 带清屏时续不上挂起的 A，这里要的是无清屏合并路径。
+                .withColorAttachment(colorView)
                 .withRenderArea(new RenderPass.RenderArea(0, 0, SIZE, SIZE));
     }
 
