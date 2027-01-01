@@ -194,7 +194,7 @@ class MappedMemoryCoherenceTest {
             assertTrue(readable.writeMappedIfAvailable(0, source),
                     "host-visible 的间接参数缓冲必须能走直写映射，否则 CPU 展开与几何预算都不会命中");
             assertTrue(readable.hostAuthoritative(), "直写后宿主副本必须是权威来源，绘制时才会读 CPU 参数展开");
-            assertTrue(LavaFlowGpuBuffer.canReadParameters(readable.mappedPhysicalBase, readable.hostVisible()),
+            assertTrue(LavaFlowGpuBuffer.canReadParameters(readable.mappedPhysicalBase(), readable.hostVisible()),
                     "直写后应当能读回参数缓冲");
 
             ByteBuffer readBack = ByteBuffer.allocateDirect(8);
