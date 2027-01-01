@@ -103,7 +103,6 @@ final class LavaFlowRenderPass implements RenderPassBackend {
     private ByteBuffer packedCommands = MemoryUtil.memAlloc(4096);
     LavaFlowGpuTextureView[] colorViews;
     private LavaFlowGpuTextureView depthView;
-    private int depthFormat = VK_FORMAT_UNDEFINED;
     private boolean hasClears;
     // One slot per uniform the bound pipeline was compiled with, in the same order as the frontend's
     // uniform indices: 26.3 resolves a uniform name to its slot in the frontend and hands the backend
@@ -430,8 +429,6 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         depthView = depth == null ? null : view(depth.textureView());
         hasClears = clearAny;
 
-        depthFormat = depthView == null ? VK_FORMAT_UNDEFINED
-                : LavaFlowVk.format(depthView.texture().getFormat());
         // 动态渲染没有子通道的概念：vkCmdNextSubpass 在没有 render pass 时是非法调用，
         // 多子通道通道（OIT 五个子通道）放进去只会整个散掉——所有子通道塌成一个，
         // 前端按子通道绑的管线变体和输入附件全部错位。所以这类通道一律走 legacy。
@@ -456,6 +453,8 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                     colorStores[slot] = attachment.store();
                 }
             }
+            int depthFormat = depthView == null ? VK_FORMAT_UNDEFINED
+                    : LavaFlowVk.format(depthView.texture().getFormat());
             int depthLoadOp = depth == null ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : loadOp(depth, false);
             // 多子通道，或者带 DONT_STORE 瞬时附件的通道，都必须走 layout 构建器：
             // 前者要真的建出子通道，后者要真的别存。其余通道保持原来的单子通道构建，回归面最小。
@@ -712,13 +711,9 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                 ensureBegun();
             }
             RenderPass.RenderArea endArea = descriptor.renderArea();
-            boolean legacySimple = layoutFormats == null && !context.dynamicRendering();
             boolean deferred = encoder.closePassForMerge(context.dynamicRendering(), renderPass,
                     legacyFramebuffer, endArea.x(), endArea.y(), endArea.width(), endArea.height(),
-                    allAttachmentsStored(), passLabel(),
-                    legacySimple ? colorFormats : null, depthFormat,
-                    legacySimple ? attachmentScratch : null,
-                    legacySimple ? mergeAttachmentViewCount() : 0);
+                    allAttachmentsStored(), passLabel());
             if (!deferred) {
                 if (context.dynamicRendering()) cmdEndRendering(encoder.commandBuffer());
                 else vkCmdEndRenderPass(encoder.commandBuffer());
@@ -1043,24 +1038,16 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         legacyFramebuffer = framebuffer;
         RenderPass.RenderArea area = descriptor.renderArea();
         if (!resume) {
-            boolean legacySimple = layoutFormats == null && !context.dynamicRendering();
-            int[] mergeColorFormats = legacySimple ? colorFormats : null;
-            long[] mergeViews = legacySimple ? views : null;
-            int mergeViewCount = legacySimple ? attachmentCount : 0;
             // hasClears：这一份要清屏时不能续录上一份——清屏值是在 begin 里给的，
             // 续录等于把这次清屏吞掉（26.3 早就带这条判据，26.4/26.2 之前漏了）。
             if (encoder.resumeIntoPass(false, beginRenderPass, framebuffer,
-                    area.x(), area.y(), area.width(), area.height(), passLabel(), hasClears,
-                    mergeColorFormats, depthFormat, mergeViews, mergeViewCount)) {
-                // 续画进的是挂起的物理通道：帧缓冲必须沿用它的，不能用当前份自己那份句柄。
-                legacyFramebuffer = encoder.pendingMergeFramebuffer();
+                    area.x(), area.y(), area.width(), area.height(), passLabel(), hasClears)) {
                 // 物理通道还开着并已 begin；新 pass 对象沿用它的 begun 状态。
                 encoder.markPassBegun();
                 return;
             }
             encoder.noteMergeCandidate(false, beginRenderPass, framebuffer,
-                    area.x(), area.y(), area.width(), area.height(), passLabel(), hasClears,
-                    mergeColorFormats, depthFormat, mergeViews, mergeViewCount);
+                    area.x(), area.y(), area.width(), area.height(), passLabel(), hasClears);
         }
         VkRenderPassBeginInfo begin = VkRenderPassBeginInfo.calloc(stack).sType$Default()
                 .renderPass(beginRenderPass).framebuffer(framebuffer).pClearValues(clearValues);
@@ -1143,6 +1130,8 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                 colorLoadOps[i] = colorStores[i] ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
             }
         }
+        int depthFormat = depthView == null ? VK_FORMAT_UNDEFINED
+                : LavaFlowVk.format(depthView.texture().getFormat());
         RenderPassDescriptor.Attachment depthAttachment = depthView == null ? null : depthAttachment();
         boolean depthStoreFlag = depthAttachment == null || depthAttachment.store();
         resumeRenderPass = context.legacyRenderPass(colorFormats, colorLoadOps, colorStores, depthFormat,
@@ -1186,19 +1175,11 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         }
         RenderPassDescriptor.Attachment depthAttachment = depthAttachment();
         if (depthAttachment == null || clears(depthAttachment, false)) return renderPass;
+        int depthFormat = LavaFlowVk.format(depthView.texture().getFormat());
         boolean depthStoreFlag = depthAttachment.store();
         clearDepthRenderPass = context.legacyRenderPass(colorFormats, colorLoadOps, colorStores, depthFormat,
                 VK_ATTACHMENT_LOAD_OP_DONT_CARE, depthStoreFlag);
         return clearDepthRenderPass;
-    }
-
-    /** closePassForMerge 用的附件视图数：每个非空颜色槽一个，有深度附件再加一个。 */
-    private int mergeAttachmentViewCount() {
-        int count = depthView == null ? 0 : 1;
-        for (LavaFlowGpuTextureView view : colorViews) {
-            if (view != null) count++;
-        }
-        return count;
     }
 
     /**

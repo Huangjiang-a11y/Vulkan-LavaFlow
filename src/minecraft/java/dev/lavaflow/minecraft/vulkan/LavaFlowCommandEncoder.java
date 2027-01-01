@@ -268,56 +268,6 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     private long lastMergeFramebuffer = -1;
     private int lastMergeX, lastMergeY, lastMergeW, lastMergeH;
     private boolean lastMergeStored;
-
-    /**
-     * 简单 legacy 通道的合并形状：附件视图句柄 + 颜色/深度格式。
-     *
-     * <p>Vulkan 的 render pass 兼容性只看附件格式与子通道结构，load/store 操作不参与；
-     * LavaFlow 为了 CLEAR / DONT_CARE / LOAD 分别建了不同的 VkRenderPass 和帧缓冲，句柄
-     * 自然不同，但规格上它们彼此兼容。续画进挂起的通道时，物理通道仍是上一份的，下一份的
-     * loadOp 不生效（下一份本身没有清屏），所以只要附件视图、格式与区域一致就能续画。
-     * 反过来，仅格式相同但附件是另一张纹理时绝不能合并——那会把几何画进错误的附件。
-     */
-    private static final class MergeShape {
-        private int[] colorFormats = new int[0];
-        private long[] views = new long[0];
-        private int colorSlots, viewCount, depthFormat;
-        private boolean valid;
-
-        void clear() { valid = false; }
-
-        void set(int[] colorFormats, int depthFormat, long[] views, int viewCount) {
-            if (colorFormats == null || views == null || colorFormats.length == 0 || viewCount <= 0) {
-                valid = false;
-                return;
-            }
-            int slots = colorFormats.length;
-            if (this.colorFormats.length < slots) this.colorFormats = new int[slots];
-            System.arraycopy(colorFormats, 0, this.colorFormats, 0, slots);
-            if (this.views.length < viewCount) this.views = new long[viewCount];
-            System.arraycopy(views, 0, this.views, 0, viewCount);
-            this.colorSlots = slots;
-            this.viewCount = viewCount;
-            this.depthFormat = depthFormat;
-            this.valid = true;
-        }
-
-        boolean matches(int[] currentColorFormats, int currentDepthFormat,
-                        long[] currentViews, int currentViewCount) {
-            if (!valid || currentColorFormats == null || currentViews == null) return false;
-            if (currentColorFormats.length != colorSlots || currentViewCount != viewCount
-                    || currentDepthFormat != depthFormat) return false;
-            for (int i = 0; i < colorSlots; i++) {
-                if (currentColorFormats[i] != colorFormats[i]) return false;
-            }
-            for (int i = 0; i < viewCount; i++) {
-                if (currentViews[i] != views[i]) return false;
-            }
-            return true;
-        }
-    }
-    private final MergeShape pendingMergeShape = new MergeShape();
-    private final MergeShape lastMergeShape = new MergeShape();
     private final java.util.Set<String> mergeCandidatesReported = new java.util.HashSet<>();
     private final java.util.Set<String> mergeDeferNotes = new java.util.HashSet<>();
     /** 通道已 begin 后调用通道外命令的诊断：每种 op+通道标签只报一次。 */
@@ -940,13 +890,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     /** 一份 pass 录完了，对象交回池子，下一个通道直接 reset 复用。 */
     /** 通道结束时问一句：能不能先不结束、留给下一份同附件通道接着画。 */
     boolean closePassForMerge(boolean dynamic, long renderPass, long framebuffer,
-                              int x, int y, int width, int height, boolean allStored, String label,
-                              int[] colorFormats, int depthFormat, long[] views, int viewCount) {
+                              int x, int y, int width, int height, boolean allStored, String label) {
         lastMergeLabel = label; lastMergeRenderPass = renderPass; lastMergeFramebuffer = framebuffer;
         lastMergeX = x; lastMergeY = y; lastMergeW = width; lastMergeH = height;
         lastMergeDynamic = dynamic; lastMergeStored = allStored;
-        if (!dynamic) lastMergeShape.set(colorFormats, depthFormat, views, viewCount);
-        else lastMergeShape.clear();
         if (!PASS_MERGE || dynamic || !allStored || !mergeable(label)) {
             if (LavaFlowLog.MERGE_CANDIDATES && mergeDeferNotes.add("skip:" + label)) {
                 LavaFlowLog.mergeOnce("[lavaflow:merge-defer-skip] " + label + " dyn=" + dynamic + " stored=" + allStored + " wl=" + mergeable(label));
@@ -960,13 +907,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         pendingPassEnd = true; pendingPassDynamic = dynamic; pendingRenderPass = renderPass;
         pendingFramebuffer = framebuffer; pendingX = x; pendingY = y; pendingW = width; pendingH = height;
         pendingLabel = label;
-        if (!dynamic) pendingMergeShape.set(colorFormats, depthFormat, views, viewCount);
-        else pendingMergeShape.clear();
         return true;
     }
-
-    /** 挂起通道真正使用的帧缓冲句柄（兼容续画时下一份必须沿用它，不能换成自己那份）。 */
-    long pendingMergeFramebuffer() { return pendingFramebuffer; }
 
     /**
      * 候选对诊断：与刚结束的上一份同 renderPass/framebuffer/区域、上一份全 STORE、当前不带清屏、
@@ -974,12 +916,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
      * -Dlavaflow.passMergeLabels 做 A/B。
      */
     void noteMergeCandidate(boolean dynamic, long renderPass, long framebuffer,
-                            int x, int y, int width, int height, String label, boolean hasClears,
-                            int[] colorFormats, int depthFormat, long[] views, int viewCount) {
-        boolean sameShape = renderPass == lastMergeRenderPass && framebuffer == lastMergeFramebuffer
-                || (!dynamic && lastMergeShape.matches(colorFormats, depthFormat, views, viewCount));
-        if (!PASS_MERGE || !LavaFlowLog.MERGE_CANDIDATES || dynamic != lastMergeDynamic || !sameShape
-                || x != lastMergeX || y != lastMergeY
+                            int x, int y, int width, int height, String label, boolean hasClears) {
+        if (!PASS_MERGE || !LavaFlowLog.MERGE_CANDIDATES || dynamic != lastMergeDynamic || renderPass != lastMergeRenderPass
+                || framebuffer != lastMergeFramebuffer || x != lastMergeX || y != lastMergeY
                 || width != lastMergeW || height != lastMergeH || !lastMergeStored || hasClears
                 || label.equals(lastMergeLabel)
                 || mergeable(label) || mergeable(lastMergeLabel)) return;
@@ -996,20 +935,15 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
 
     /** 下一份通道开始前问一句：能直接接着上一个通道画吗（不结束、不重开）。 */
     boolean resumeIntoPass(boolean dynamic, long renderPass, long framebuffer,
-                           int x, int y, int width, int height, String label, boolean nextHasClears,
-                           int[] colorFormats, int depthFormat, long[] views, int viewCount) {
+                           int x, int y, int width, int height, String label, boolean nextHasClears) {
         if (!pendingPassEnd) return false;
-        boolean exactShape = renderPass == pendingRenderPass && framebuffer == pendingFramebuffer;
-        boolean compatibleShape = !dynamic && pendingMergeShape.matches(
-                colorFormats, depthFormat, views, viewCount);
-        boolean same = dynamic == pendingPassDynamic && (exactShape || compatibleShape)
-                && x == pendingX && y == pendingY
+        boolean same = dynamic == pendingPassDynamic && renderPass == pendingRenderPass
+                && framebuffer == pendingFramebuffer && x == pendingX && y == pendingY
                 && width == pendingW && height == pendingH && !nextHasClears
                 && (mergeable(label) || mergeable(pendingLabel))
                 && !label.equals(pendingLabel);
         if (same) {
             pendingPassEnd = false;
-            pendingMergeShape.clear();
             LavaFlowFrameStats.mergeTaken();
             String pair = pendingLabel + " -> " + label;
             if (mergePairsLogged.add(pair)) {
@@ -1020,7 +954,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         }
         if (LavaFlowLog.MERGE_CANDIDATES) {
             String why = dynamic != pendingPassDynamic ? "dynamic"
-                    : !(exactShape || compatibleShape) ? (compatibleShape ? "attachments" : "renderPass")
+                    : renderPass != pendingRenderPass ? "renderPass"
+                    : framebuffer != pendingFramebuffer ? "framebuffer"
                     : (x != pendingX || y != pendingY || width != pendingW || height != pendingH) ? "area"
                     : nextHasClears ? "clears"
                     : label.equals(pendingLabel) ? "same-label"
@@ -1113,7 +1048,6 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         if (!pendingPassEnd) return;
         boolean wasDynamic = pendingPassDynamic;
         pendingPassEnd = false;
-        pendingMergeShape.clear();
         if (wasDynamic) {
             // 1.3 核心设备的 KHR 别名没被解析（没启用那个扩展），必须走核心入口。
             if (context.core13()) org.lwjgl.vulkan.VK13.vkCmdEndRendering(commandBuffer);
