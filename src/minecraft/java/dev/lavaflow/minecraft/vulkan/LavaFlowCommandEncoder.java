@@ -191,10 +191,10 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     // 通道合并：只对白名单里的通道放行（Main 与 Item in hand 的附件集合完全一致）。
     // 真机数据：Item in hand 平均只有一笔绘制，却占整屏颜色+深度的读回写回，约 1.2 ms。
     private static final boolean PASS_MERGE = !LavaFlowLog.flag("lavaflow.noPassMerge");
-    // 通道合并白名单。默认只放一对：界面模糊链的最后一环 blur/5 -> GUI after blur。
+    // 通道合并白名单。默认空（不合并）；MC 后处理链（含 blur/5 -> GUI after blur）默认不合并。
     //
-    // 真机实测（2026-12-17，Mali-G76，d2e1a91）：这一对每帧合一次（merge=1.00），
-    // passes/帧 12.4 -> 11.3，blur/5（1.32ms）+ GUI after blur（1.58ms）合成一条 2.05ms，
+    // 历史实测（2026-12-17，Mali-G76，d2e1a91，显式开启 blur/5 -> GUI after blur 时）：这一对每帧合一次
+    // （merge=1.00），passes/帧 12.4 -> 11.3，blur/5（1.32ms）+ GUI after blur（1.58ms）合成一条 2.05ms，
     // 省掉约 0.85ms 的一次整屏 load/store，无 DEVICE_LOST。只在界面开着、模糊链在跑时出现。
     //
     // 历史教训（留着）：2026-12-14 把所有真实通道都放进白名单后，启动约 15 秒
@@ -206,12 +206,11 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     //
     // 覆盖：-Dlavaflow.passMergeLabels=GUI_before_blur（空格写 _）；显式空值 = 不合并；
     // 整体关：-Dlavaflow.noPassMerge=true。合上了 sync 行 merge= 非零且 stderr 打 [lavaflow:merge]。
-    private static final String DEFAULT_MERGE_LABEL = "Post pass minecraft:blur/5";
     private static final java.util.Set<String> MERGEABLE = parseMergeableLabels();
 
     private static java.util.Set<String> parseMergeableLabels() {
         String v = System.getProperty("lavaflow.passMergeLabels");
-        if (v == null) return java.util.Set.of(DEFAULT_MERGE_LABEL);
+        if (v == null) return java.util.Set.of();
         if (v.isBlank()) return java.util.Set.of();
         java.util.Set<String> out = new java.util.LinkedHashSet<>();
         // 启动器把"JVM 参数"框里的多行合成一个 -D 时，换行会被带进属性值：真机 ca095ec/df68612
