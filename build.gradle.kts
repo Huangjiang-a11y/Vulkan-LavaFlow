@@ -236,8 +236,6 @@ tasks.register<Test>("minecraftTest") {
     // 所以只能在这里给：测试方法里再设已经晚了——同一 JVM 里前一个测试可能已经加载过该类。
     // 少了它，读退役计数的断言会恒等于 0 而空过，正是本仓库栽过一次的"测试绿着但什么都没覆盖"。
     systemProperty("lavaflow.frameStats", "true")
-    // 合并相关测试用固定的后处理标签做对照，不再靠生产默认白名单放行。
-    systemProperty("lavaflow.passMergeLabels", "Post pass minecraft:blur/5,GUI after blur")
 }
 
 tasks.named("check") {
