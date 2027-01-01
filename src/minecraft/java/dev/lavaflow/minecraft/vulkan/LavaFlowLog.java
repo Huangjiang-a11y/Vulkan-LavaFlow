@@ -198,6 +198,7 @@ public final class LavaFlowLog {
             {"noSkipRepeatDepthClear", "lavaflow.noSkipRepeatDepthClear", "关闭跳过重复深度清屏"},
             {"mergeCandidates", "lavaflow.mergeCandidates", "通道合并候选/原因"},
             {"pendingPassDirectWrites", "lavaflow.pendingPassDirectWrites", "挂起合并期间直写 uniform"},
+            {"slotUniformBuffers", "lavaflow.slotUniformBuffers", "纯 uniform 缓冲按提交槽分副本直写"},
             {"minimalExtensions", "lavaflow.minimalExtensions", "最少扩展(仅当前版本核心)"},
             {"traceIndirect", "lavaflow.traceIndirect", "间接参数写入/绘制跟踪"},
             {"forceIndirectExpand", "lavaflow.forceIndirectExpand", "强制间接参数直写并CPU展开(非UMA/非默认)"},

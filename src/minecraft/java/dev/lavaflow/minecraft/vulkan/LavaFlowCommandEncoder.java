@@ -25,7 +25,7 @@ import static org.lwjgl.vulkan.KHRSwapchain.*;
 import static org.lwjgl.vulkan.VK10.*;
 
 final class LavaFlowCommandEncoder implements CommandEncoderBackend {
-    private static final int SUBMIT_SLOTS = 3;
+    static final int SUBMIT_SLOTS = 3;
     private static final System.Logger LOGGER = System.getLogger("LavaFlow");
 
     private final LavaFlowVulkanContext context;
@@ -401,6 +401,8 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         slotIndex = index;
         slot = slots[index];
         if (slot.inFlight) completeSlot(index, true);
+        device.setActiveSubmitSlot(index);
+        syncSlotUniforms(index);
         slot.transientMemory.recycle();
         LavaFlowFrameStats.transientUsage(slot.transientMemory.mappedBytes(),
                 slot.transientMemory.gpuBytes(), slot.transientMemory.mappedBlockCount(),
@@ -432,6 +434,15 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     MAX_TIMED_PASSES);
             slot.timedPasses = 0;
         }
+    }
+
+    /**
+     * 槽位切换后把只写一次的纯 uniform 缓冲同步进新槽的副本。prepareSlot 已经等过该槽上一次提交的
+     * fence，所以覆盖它的映射内存不会撞上还在 GPU 上的读取。
+     */
+    private void syncSlotUniforms(int index) {
+        java.util.List<LavaFlowGpuBuffer> tracked = device.slotBuffers();
+        for (int i = 0; i < tracked.size(); i++) tracked.get(i).syncSlot(index);
     }
 
     /**
@@ -1442,7 +1453,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                     + " off=" + destination.offset() + " len=" + size
                     + " sliceLen=" + destination.length() + " size=" + traced.size()
                     + " hostVisible=" + traced.hostVisible() + " hostAuthoritative=" + traced.hostAuthoritative()
-                    + " mapped=" + Long.toHexString(traced.mappedPhysicalBase)
+                    + " mapped=" + Long.toHexString(traced.mappedPhysicalBase())
                     + " renderPassOpen=" + renderPassOpen + " passBegun=" + passBegun);
             System.err.flush();
         }
@@ -1472,6 +1483,9 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         boolean pendingDirect = renderPassOpen && !passBegun && pendingPassEnd
                 && LavaFlowSync.pendingPassDirectWrites();
         if (destination.buffer() instanceof LavaFlowGpuBuffer shape) {
+            // 多槽 uniform 副本：先把本段写进主机 shadow 并标记其它槽待同步；之后无论直写还是
+            // 回退 staging 拷贝，主机里都有最新内容可补到其它槽。
+            if (shape.slotCopies()) shape.prepareUniformWrite(destination.offset(), source);
             LavaFlowFrameStats.uploadShape((shape.usage() & GpuBuffer.USAGE_MAP_WRITE) != 0,
                     shape.hostVisible(), !renderPassOpen || pendingDirect, size);
         }
@@ -1532,15 +1546,38 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         LavaFlowRenderPass suspended = beginExclusiveCommand("copyToBuffer");
         try {
         if (source.length() > destination.length()) throw new IllegalArgumentException("Destination buffer slice is too small");
+        long[] destinationHandles = null;
+        LavaFlowGpuBuffer destinationBuffer = buffer(destination);
+        if (destinationBuffer.slotCopies() && !origin.equals("writeToBuffer")) {
+            // 多槽 uniform 副本的普通 copyToBuffer：源通常也是映射的 staging，直接更新 shadow；
+            // 读不到主机源时才退到等完在飞槽后把同一次拷贝发到每个槽的 VkBuffer 上。
+            LavaFlowGpuBuffer sourceBuffer = buffer(source);
+            ByteBuffer mappedSource = sourceBuffer.mappedView(source.offset(), source.length());
+            if (mappedSource != null) {
+                destinationBuffer.prepareUniformCopy(destination.offset(), mappedSource);
+            } else {
+                awaitSlotsReferencing(destinationBuffer);
+                destinationHandles = new long[destinationBuffer.slotCopyCount()];
+                for (int slot = 0; slot < destinationHandles.length; slot++) {
+                    destinationHandles[slot] = destinationBuffer.handleForSlot(slot);
+                }
+                destinationBuffer.noteUnshadowedGpuCopy();
+            }
+        }
         noteBufferTouched(buffer(source).handle());
-        noteBufferTouched(buffer(destination).handle());
+        if (destinationHandles != null) {
+            for (long handle : destinationHandles) noteBufferTouched(handle);
+        } else {
+            noteBufferTouched(destinationBuffer.handle());
+        }
         if (!LavaFlowSync.NARROW_BARRIER && !LavaFlowSync.COPY_BARRIER_EAGER) {
             long sourceHandle = buffer(source).handle();
-            long destinationHandle = buffer(destination).handle();
+            long destinationHandle = destinationBuffer.handle();
             // 连续拷贝整段只需要一条屏障：只有这笔真的会读到刚写过的东西（同缓冲、或源/目标在
             // 本段里已经写过）时，才先把账落成屏障。
             if (sourceHandle == destinationHandle || recentlyWrittenBuffers.contains(sourceHandle)
-                    || recentlyWrittenBuffers.contains(destinationHandle)) {
+                    || recentlyWrittenBuffers.contains(destinationHandle)
+                    || (destinationHandles != null && recentlyWrittenBuffers.contains(destinationHandles[0]))) {
                 flushBufferWriteBarrier();
             }
         }
@@ -1563,7 +1600,13 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
             VkBufferCopy.Buffer copy = VkBufferCopy.calloc(1, stack).srcOffset(source.offset())
                     .dstOffset(destination.offset()).size(source.length());
             totalCopiesRecorded++;
-            vkCmdCopyBuffer(commandBuffer, buffer(source).handle(), buffer(destination).handle(), copy);
+            if (destinationHandles != null) {
+                for (long handle : destinationHandles) {
+                    vkCmdCopyBuffer(commandBuffer, buffer(source).handle(), handle, copy);
+                }
+            } else {
+                vkCmdCopyBuffer(commandBuffer, buffer(source).handle(), destinationBuffer.handle(), copy);
+            }
             // copy 只是记录，录制时目标的主机内存还是旧内容：不能再用主机捷径读它。
             if (destination.buffer() instanceof LavaFlowGpuBuffer written) written.markGpuWritten();
             // 诊断：源若是已映射的（transient staging 就是），直接读它即将被拷走的那段字节查一次。
@@ -1582,7 +1625,7 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack).sType$Default()
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(destinationAccess)
                         .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                        .buffer(buffer(destination).handle()).offset(destination.offset()).size(source.length());
+                        .buffer(destinationBuffer.handle()).offset(destination.offset()).size(source.length());
                 pipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, destinationStages, stack,
                         null, barrier, null);
             } else if (LavaFlowSync.COPY_BARRIER_EAGER && !renderPassOpen) {
@@ -1594,10 +1637,30 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
                 // 延迟发：只记一笔"这个缓冲被写过"，等下一个落账点再发。
                 // 真机 A/B 证明窄屏障会漏同步，画面表现为半透明表面的几何扭曲，见 LavaFlowSync 的说明。
                 noteBufferWritten(destination);
+                if (destinationHandles != null) {
+                    for (long handle : destinationHandles) recentlyWrittenBuffers.add(handle);
+                    bufferWriteBarrierPending = true;
+                }
             }
         }
         } finally {
             finishExclusiveCommand(suspended);
+        }
+    }
+
+    /** 多槽 uniform 缓冲退到 GPU 自拷贝至各槽前，先等在飞且引用过它的提交结束，避免踩到旧读取。 */
+    private void awaitSlotsReferencing(LavaFlowGpuBuffer target) {
+        for (int i = 0; i < SUBMIT_SLOTS; i++) {
+            SubmitSlot other = slots[i];
+            if (other == null || !other.inFlight) continue;
+            boolean references = false;
+            for (int slot = 0; slot < target.slotCopyCount(); slot++) {
+                if (other.touchedAtSubmit.contains(target.handleForSlot(slot))) {
+                    references = true;
+                    break;
+                }
+            }
+            if (references) completeSlot(i, true);
         }
     }
     @Override public void writeToTexture(GpuTexture target, ByteBuffer source, int mip, int layer, int x, int y, int width, int height) {
