@@ -98,7 +98,7 @@ class SlotUniformBufferTest {
             uniform = null;
             staticUniform.close();
             staticUniform = null;
-            device.completePending();
+            // 还有提交在飞；device.close() 会先让 encoder 等完各槽 fence 再回收延迟销毁的缓冲。
             device.close();
             device = null;
 
@@ -107,10 +107,7 @@ class SlotUniformBufferTest {
         } finally {
             if (uniform != null) uniform.close();
             if (staticUniform != null) staticUniform.close();
-            if (device != null) {
-                device.completePending();
-                device.close();
-            }
+            if (device != null) device.close();
             restore(saved);
             SDL_Quit();
         }
