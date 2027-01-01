@@ -61,10 +61,6 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
         return java.util.Set.copyOf(out);
     }
     // 26.2 天空合并是真有用的：Sky_disc/Sky_sun/Sky_moon 同附件连续绘制，实测省 load+store。
-    // 另加 26.4 实测的一对（d2e1a91）：Post pass minecraft:blur/5 -> GUI after blur，
-    // 界面模糊链最后一环，每帧合一次省约 0.85ms 的一次整屏 load/store。
-    // 注意 26.2 的 resumeIntoPass 只认"下一份"在不在白名单里，所以那一对的下一份 GUI after blur
-    // 也要在白名单里（26.3/26.4 认前后任意一方）。
     // -Dlavaflow.passMergeLabels= 可覆盖（显式空 = 不合并），-Dlavaflow.noPassMerge=true 全关。
     // 12-19 真机：Immediate draw with minecraft:pipeline/entity_translucent -> Blit render target 每帧相邻、可合；
     // 26.2 的 resumeIntoPass 只认"下一份"在白名单里，所以 Blit_render_target 必须一起进默认。
@@ -72,8 +68,12 @@ final class LavaFlowCommandEncoder implements CommandEncoderBackend {
     // -> Sky moon -> Stars -> Section layers for opaque，白天稳定帧 merge=6.00；雨天 Particles - Solid
     // -> Clouds 合上（成对，每帧 +1 次合并）。Weather Effect 不写：挂起后每帧被 copyToBuffer 收掉，
     // 合不上；Section -> Particles 也常被 clearColorTexture 收掉。
+    // MC 后处理链默认不合并（含 Post pass minecraft:blur/5 -> GUI after blur）；要合必须用
+    // -Dlavaflow.passMergeLabels= 显式点名两侧。
+    // 01-01 真机 logPassRaw + mergeCandidates（26.2，87 组合并对）：从实例全量白名单里挑出有合并
+    // 证据的实体/物品/附加层/文字/界面组进默认；26.2 要求合并对两侧都在白名单里。
     private static final java.util.Set<String> MERGEABLE =
-            parseMergeableLabels("Sky_disc,Sunrise_sunset,Sky_sun,Sky_moon,Stars,Section_layers_for_opaque,Particles_-_Solid,Clouds,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Post_pass_minecraft:blur/5,GUI_after_blur");
+            parseMergeableLabels("Sky_disc,Sunrise_sunset,Sky_sun,Sky_moon,Stars,Section_layers_for_opaque,Particles_-_Solid,Clouds,Immediate_draw_with_minecraft:pipeline/entity_translucent,Blit_render_target,Immediate_draw_with_minecraft:pipeline/entity_cutout,Immediate_draw_with_minecraft:pipeline/entity_cutout_cull,Immediate_draw_with_minecraft:pipeline/entity_cutout_z_offset,Immediate_draw_with_minecraft:pipeline/entity_solid,Immediate_draw_with_minecraft:pipeline/entity_solid_offset_forward,Immediate_draw_with_minecraft:pipeline/glint,Immediate_draw_with_minecraft:pipeline/leash,Immediate_draw_with_minecraft:pipeline/armor_cutout_no_cull,Immediate_draw_with_minecraft:pipeline/item_cutout,Immediate_draw_with_minecraft:pipeline/item_translucent,Immediate_draw_with_minecraft:pipeline/eyes,Immediate_draw_with_minecraft:pipeline/energy_swirl,Immediate_draw_with_minecraft:pipeline/breeze_wind,Immediate_draw_with_minecraft:pipeline/entity_translucent_emissive,Immediate_draw_with_minecraft:pipeline/lines,Immediate_draw_with_minecraft:pipeline/lines_translucent,Immediate_draw_with_minecraft:pipeline/text_polygon_offset,Immediate_draw_with_minecraft:pipeline/text_see_through,Immediate_draw_with_minecraft:pipeline/text_background,Immediate_draw_with_minecraft:pipeline/text_background_see_through,3d_crosshair,Immediate_draw_with_minecraft:pipeline/banner_pattern,Section_layers_for_translucent");
 
     private boolean renderPassOpen;
     /** 有缓冲被拷贝写过、但还没发屏障。 */

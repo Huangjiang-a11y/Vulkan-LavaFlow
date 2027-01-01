@@ -229,6 +229,8 @@ tasks.register<Test>("minecraftTest") {
     // 与 26.3 同步：退役计数由系统属性门控，且类加载时只读一次，只能在这里给——
     // 少了它，读计数的断言恒为 0 而空过。
     systemProperty("lavaflow.frameStats", "true")
+    // 合并相关测试用固定的后处理标签做对照，不再靠生产默认白名单放行。
+    systemProperty("lavaflow.passMergeLabels", "Post pass minecraft:blur/5,GUI after blur")
 }
 
 tasks.named("check") {
