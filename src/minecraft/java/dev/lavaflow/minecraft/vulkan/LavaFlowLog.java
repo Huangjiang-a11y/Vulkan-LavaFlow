@@ -190,7 +190,7 @@ public final class LavaFlowLog {
         }
         String mergeLabels = System.getProperty("lavaflow.passMergeLabels");
         if (mergeLabels == null) {
-            line.append("；合并白名单(passMergeLabels)=默认(Sky + Post pass minecraft:blur/5)");
+            line.append("；合并白名单(passMergeLabels)=默认(Sky)");
         } else if (mergeLabels.isBlank()) {
             line.append("；合并白名单(passMergeLabels)=空（不合并）");
         } else {
