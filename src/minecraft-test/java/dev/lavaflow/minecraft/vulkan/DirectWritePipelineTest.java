@@ -113,7 +113,7 @@ class DirectWritePipelineTest {
 
             uniform.close();
             uniform = null;
-            device.completePending();
+            // 还有提交在飞；device.close() 会先等完各槽 fence 再回收延迟销毁的缓冲。
             device.close();
             device = null;
 
@@ -122,10 +122,7 @@ class DirectWritePipelineTest {
                             + context.validationMessages());
         } finally {
             if (uniform != null) uniform.close();
-            if (device != null) {
-                device.completePending();
-                device.close();
-            }
+            if (device != null) device.close();
             if (window != NULL) glfwDestroyWindow(window);
             restore(saved);
         }
