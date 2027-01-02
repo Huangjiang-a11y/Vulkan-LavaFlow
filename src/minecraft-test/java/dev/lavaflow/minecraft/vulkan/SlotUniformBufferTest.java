@@ -12,6 +12,7 @@ import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.exposeVulkanLoad
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.restore;
 import static dev.lavaflow.minecraft.vulkan.LavaFlowTestSupport.setSwitches;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -110,6 +111,24 @@ class SlotUniformBufferTest {
             if (device != null) device.close();
             restore(saved);
             SDL_Quit();
+        }
+    }
+
+    /** 开关默认开；显式写 false 才关。解析必须和 LavaFlowLog.flagDefaultTrue 一致。 */
+    @Test
+    void slotUniformBuffersDefaultsOnAndCanBeDisabled() {
+        String key = "lavaflow.slotUniformBuffers";
+        String previous = System.getProperty(key);
+        try {
+            System.clearProperty(key);
+            assertTrue(LavaFlowSync.slotUniformBuffers(), "slotUniformBuffers 默认应开启");
+            System.setProperty(key, "false");
+            assertFalse(LavaFlowSync.slotUniformBuffers(), "显式 false 应关闭 slotUniformBuffers");
+            System.setProperty(key, "false -Dlavaflow.other=true");
+            assertFalse(LavaFlowSync.slotUniformBuffers(), "拼接参数里含 false 仍应关闭");
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
         }
     }
 

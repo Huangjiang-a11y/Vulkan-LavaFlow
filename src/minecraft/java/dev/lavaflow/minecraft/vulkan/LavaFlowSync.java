@@ -110,7 +110,7 @@ final class LavaFlowSync {
     }
 
     /**
-     * 纯 uniform 缓冲按提交槽分副本（默认关，-Dlavaflow.slotUniformBuffers=true 打开做 A/B）。
+     * 纯 uniform 缓冲按提交槽分副本（默认开，-Dlavaflow.slotUniformBuffers=false 关闭）。
      *
      * <p>Minecraft 的 GlobalSettingsUniform 与 ProjectionMatrixBuffer 每帧重写同一份 uniform 缓冲。
      * 单份存储下三槽流水里的在飞槽引用了它，directWrites 的跨帧保护只能让 writeToBuffer 回落
@@ -119,7 +119,7 @@ final class LavaFlowSync {
      * 用途）的 HOST_VISIBLE 缓冲生效，写入路径维护主机 shadow，切槽时补齐未同步的槽。
      */
     static boolean slotUniformBuffers() {
-        return LavaFlowLog.flag("lavaflow.slotUniformBuffers");
+        return LavaFlowLog.flagDefaultTrue("lavaflow.slotUniformBuffers");
     }
 
     /**
