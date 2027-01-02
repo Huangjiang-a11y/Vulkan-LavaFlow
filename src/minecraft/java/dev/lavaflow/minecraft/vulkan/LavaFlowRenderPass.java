@@ -1157,7 +1157,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         // the same command count on a cheaper path. The read needs the host copy to be authoritative as well
         // (no device-side copy since the last CPU write), or it would expand commands the GPU has not written
         // yet — that is the bug fixed in 4b877f6, and it stays a precondition here.
-        long hostBase = parameters.mappedPhysicalBase;
+        long hostBase = parameters.mappedPhysicalBase();
         boolean readable = parameters.hostAuthoritative()
                 && LavaFlowGpuBuffer.canReadParameters(hostBase, parameters.hostVisible());
         if (LavaFlowDevice.DEBUG_BUFFERS) {
@@ -1223,7 +1223,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
                                       boolean indexed) {
         if (count <= 0) return 0L;
         if (maxPassVertices <= 0L && !LavaFlowFrameStats.enabled()) return -1L;
-        long hostBase = parameters.mappedPhysicalBase;
+        long hostBase = parameters.mappedPhysicalBase();
         if (!parameters.hostAuthoritative()
                 || !LavaFlowGpuBuffer.canReadParameters(hostBase, parameters.hostVisible())) {
             return -1L;
@@ -1277,7 +1277,7 @@ final class LavaFlowRenderPass implements RenderPassBackend {
         }
         // Same split-versus-expand choice as drawIndexedIndirect; see the comment there for why the host copy
         // has to be authoritative before it can be read.
-        long hostBase = parameters.mappedPhysicalBase;
+        long hostBase = parameters.mappedPhysicalBase();
         boolean readable = parameters.hostAuthoritative()
                 && LavaFlowGpuBuffer.canReadParameters(hostBase, parameters.hostVisible());
         if (forceIndirectSplit() || !readable) {
