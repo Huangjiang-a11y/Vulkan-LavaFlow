@@ -3,7 +3,7 @@
   "id": "lavaflow",
   "version": "${version}",
   "name": "LavaFlow",
-  "description": "LavaFlow 的 Fabric 移植分支，针对早期移动端GPU与第三方模组的兼容性修复：基于 EternityQwQ/LavaFlow-Fabric，最终源自 BZLZHH/LavaFlow 的 Blaze3D Vulkan 1.1 后端\n项目地址：https://github.com/Huangjiang-a11y/Vulkan-LavaFlow",
+  "description": "LavaFlow 的 a11y 分支：Minecraft Blaze3D 的实验性 Vulkan 1.0+ 图形后端，基于 EternityQwQ/LavaFlow-Fabric（最终源自 BZLZHH/LavaFlow），聚焦早期移动端 GPU 与第三方模组的兼容性修复。\n项目地址：https://github.com/Huangjiang-a11y/Vulkan-LavaFlow",
   "authors": [
     "BZLZHH",
     "EternityQwQ",
