@@ -27,15 +27,28 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     private final int usage;
     private final long size;
     private final boolean hostVisibleMemory;
+    /**
+     * 纯 uniform 缓冲（默认开，-Dlavaflow.slotUniformBuffers=false 关闭）时，为每个提交槽各建一份
+     * VkBuffer + HOST_VISIBLE 内存。uniform 每帧被重写成同一份（GlobalSettingsUniform / ProjectionMatrixBuffer），
+     * 单份存储下三槽流水里的在飞槽总会引用它，writeToBuffer 只能回落 staging 拷贝 + 全局屏障；
+     * 每槽独立存储后，本帧写的是本槽自己的副本，不再撞在飞槽读的旧内容。
+     *
+     * <p>写入通过 writeToBuffer 进入时同时维护一份主机侧 shadow，并在切换槽时由
+     * {@link #syncSlot(int)} 把最新内容补进该槽的映射内存；静态缓冲（只写一次）因此在三槽之间
+     * 也能保持一致。映射内存一律 HOST_COHERENT，不需要手工 flush。
+     */
+    private final boolean slotCopies;
+    private final long[] buffers;
+    private final long[] memories;
+    private final long[] mappedBases;
+    /** shadow 离堆内存；仅 slotCopies 时非 NULL（用 nmemCalloc 置零）。 */
+    private final long shadow;
+    /** 已拥有最新 shadow 内容的槽位掩码；shadow 的权威性只对 writeToBuffer 的纯 uniform 写入成立。 */
+    private long syncedSlots;
+    /** 发生无法从主机读回源的 GPU 拷贝时置 false；之后需要整段重写才能恢复 shadow 权威性。 */
+    private boolean shadowValid = true;
     private int memoryTypeIndex;
-    private final long buffer;
-    private final long memory;
     private int liveViews;
-    // Physical base of the buffer's single persistent mapping, such that the address of buffer position x
-    // is mappedPhysicalBase + x. Zero until the buffer is first mapped and only cleared by close(). Volatile
-    // so the render-thread draw path can read it without a lock: write()/map() are synchronized but
-    // drawIndexedIndirect runs on the same thread.
-    volatile long mappedPhysicalBase;
     // 主机内存是否是这块 buffer 当前内容的权威来源。drawIndexedIndirect 的“直接读主机内存”
     // 捷径依赖它：只有最后一次写入来自 write()/map(write=true) 时才成立。任何 vkCmdCopyBuffer
     // 写进这块 buffer 都把它清掉——那条 copy 只是被“记录”，录制时主机内存还是旧内容。
@@ -50,52 +63,76 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
         this.device = device;
         this.context = device.context();
         this.hostVisibleMemory = hostVisibleMemory(usage, LavaFlowSync.DIRECT_WRITES, context.unifiedMemory());
-        long createdBuffer = NULL;
-        long allocatedMemory = NULL;
+        boolean slotCopies = LavaFlowSync.slotUniformBuffers() && hostVisibleMemory
+                && !LavaFlowSync.NARROW_BARRIER
+                && (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_MAP_WRITE)) == 0
+                && (usage & GpuBuffer.USAGE_UNIFORM) != 0
+                && (usage & ~DIRECT_UNIFORM_USAGES) == 0
+                && size <= Integer.MAX_VALUE;
+        this.slotCopies = slotCopies;
+        int slots = slotCopies ? LavaFlowCommandEncoder.SUBMIT_SLOTS : 1;
+        this.buffers = new long[slots];
+        this.memories = new long[slots];
+        this.mappedBases = new long[slots];
+        long allocatedShadow = NULL;
         try (MemoryStack stack = stackPush()) {
             VkBufferCreateInfo info = VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(size).usage(LavaFlowVk.bufferUsage(usage)).sharingMode(VK_SHARING_MODE_EXCLUSIVE);
             LongBuffer out = stack.mallocLong(1);
-            check(vkCreateBuffer(context.device(), info, null, out), "vkCreateBuffer");
-            createdBuffer = out.get(0);
             VkMemoryRequirements requirements = VkMemoryRequirements.malloc(stack);
-            vkGetBufferMemoryRequirements(context.device(), createdBuffer, requirements);
+            int memoryType = -1;
             boolean mapped = hostVisibleMemory;
             int requiredMemory = mapped
                     ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                     : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-            // Indirect parameters may be read back by the backend when the device cannot batch indirect
-            // draws, and mapped buffers requesting reads obviously are. Uncached host memory makes those
-            // reads cost orders of magnitude more than cached memory, so ask for cached in both cases.
-            int preferredMemory = mapped && (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_INDIRECT_PARAMETERS)) != 0
-                    ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
-                    : mapped && (usage & GpuBuffer.USAGE_UNIFORM) != 0
-                            ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
-            int memoryType = context.findMemoryType(requirements.memoryTypeBits(), requiredMemory, preferredMemory);
-            // HOST_COHERENT 是硬条件而不是偏好：LavaFlow 不做手工 flush（write() 与 transient 上传都不调
-            // vkFlushMappedMemoryRanges），非一致内存会让 GPU 读到旧数据。findMemoryType 已经把它列进
-            // requiredFlags，这里在分配点再核对一次 flags，免得以后有人把它挪成 preferredFlags 而静默
-            // 选到非一致类型。
-            int chosenFlags = context.memoryTypeFlags(memoryType);
-            if (mapped && (chosenFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
-                throw new IllegalStateException("Mapped buffers must live in HOST_COHERENT memory, but memory type "
-                        + memoryType + " has flags 0x" + Integer.toHexString(chosenFlags)
-                        + "; LavaFlow does not flush mapped ranges");
+            for (int slot = 0; slot < slots; slot++) {
+                check(vkCreateBuffer(context.device(), info, null, out), "vkCreateBuffer");
+                long createdBuffer = out.get(0);
+                buffers[slot] = createdBuffer;
+                vkGetBufferMemoryRequirements(context.device(), createdBuffer, requirements);
+                if (slot == 0) {
+                    // Indirect parameters may be read back by the backend when the device cannot batch indirect
+                    // draws, and mapped buffers requesting reads obviously are. Uncached host memory makes those
+                    // reads cost orders of magnitude more than cached memory, so ask for cached in both cases.
+                    int preferredMemory = mapped && (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_INDIRECT_PARAMETERS)) != 0
+                            ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+                            : mapped && (usage & GpuBuffer.USAGE_UNIFORM) != 0
+                                    ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
+                    memoryType = context.findMemoryType(requirements.memoryTypeBits(), requiredMemory, preferredMemory);
+                    // HOST_COHERENT 是硬条件而不是偏好：LavaFlow 不做手工 flush（write() 与 transient 上传都不调
+                    // vkFlushMappedMemoryRanges），非一致内存会让 GPU 读到旧数据。findMemoryType 已经把它列进
+                    // requiredFlags，这里在分配点再核对一次 flags，免得以后有人把它挪成 preferredFlags 而静默
+                    // 选到非一致类型。
+                    int chosenFlags = context.memoryTypeFlags(memoryType);
+                    if (mapped && (chosenFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0) {
+                        throw new IllegalStateException("Mapped buffers must live in HOST_COHERENT memory, but memory type "
+                                + memoryType + " has flags 0x" + Integer.toHexString(chosenFlags)
+                                + "; LavaFlow does not flush mapped ranges");
+                    }
+                    memoryTypeIndex = memoryType;
+                }
+                VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack).sType$Default()
+                        .allocationSize(requirements.size())
+                        .memoryTypeIndex(memoryType);
+                check(vkAllocateMemory(context.device(), allocation, null, out), "vkAllocateMemory(buffer)");
+                long allocatedMemory = out.get(0);
+                memories[slot] = allocatedMemory;
+                check(vkBindBufferMemory(context.device(), createdBuffer, allocatedMemory, 0), "vkBindBufferMemory");
             }
-            VkMemoryAllocateInfo allocation = VkMemoryAllocateInfo.calloc(stack).sType$Default()
-                    .allocationSize(requirements.size())
-                    .memoryTypeIndex(memoryType);
-            check(vkAllocateMemory(context.device(), allocation, null, out), "vkAllocateMemory(buffer)");
-            allocatedMemory = out.get(0);
-            memoryTypeIndex = memoryType;
-            check(vkBindBufferMemory(context.device(), createdBuffer, allocatedMemory, 0), "vkBindBufferMemory");
+            if (slotCopies) {
+                allocatedShadow = MemoryUtil.nmemCalloc(1, size);
+                if (allocatedShadow == NULL) throw new IllegalStateException("Out of memory allocating uniform shadow");
+            }
         } catch (Throwable failure) {
-            if (allocatedMemory != NULL) vkFreeMemory(context.device(), allocatedMemory, null);
-            if (createdBuffer != NULL) vkDestroyBuffer(context.device(), createdBuffer, null);
+            for (int slot = 0; slot < slots; slot++) {
+                if (memories[slot] != NULL) vkFreeMemory(context.device(), memories[slot], null);
+                if (buffers[slot] != NULL) vkDestroyBuffer(context.device(), buffers[slot], null);
+            }
+            if (allocatedShadow != NULL) MemoryUtil.nmemFree(allocatedShadow);
             throw failure;
         }
-        buffer = createdBuffer;
-        memory = allocatedMemory;
+        shadow = allocatedShadow;
+        if (slotCopies) device.registerSlotBuffer(this);
     }
 
     private static void check(int result, String operation) {
@@ -105,11 +142,74 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     @Override public long size() { return size; }
     @Override public int usage() { return usage; }
 
-    long handle() { return buffer; }
-    long memory() { return memory; }
+    private int slotIndex() {
+        if (!slotCopies) return 0;
+        int slot = device.activeSubmitSlot();
+        return slot >= 0 && slot < buffers.length ? slot : 0;
+    }
+
+    long handle() { return buffers[slotIndex()]; }
+    long memory() { return memories[slotIndex()]; }
     int memoryTypeIndex() { return memoryTypeIndex; }
     boolean hostAuthoritative() { return hostAuthoritative; }
     void markGpuWritten() { hostAuthoritative = false; }
+
+    /** 是否按提交槽分副本（仅纯 uniform + HOST_VISIBLE + 打开 slotUniformBuffers 时为真）。 */
+    boolean slotCopies() { return slotCopies; }
+
+    /** 诊断/多槽回退用：槽位副本数（1 或提交槽数）。 */
+    int slotCopyCount() { return buffers.length; }
+
+    long handleForSlot(int slot) { return buffers[slot]; }
+
+    /** 当前槽的映射基址；未映射返回 0。外部间接参数读取和诊断用。 */
+    long mappedPhysicalBase() { return mappedBases[slotIndex()]; }
+
+    /**
+     * 把一个提交槽补齐到最新 shadow 内容。调用方保证该槽上一次提交已经完成（prepareSlot 在等完
+     * fence 之后调用），因此覆盖它的映射内存不会撞上还在 GPU 上的读取。
+     */
+    void syncSlot(int slot) {
+        if (!slotCopies || closed || !shadowValid) return;
+        long bit = 1L << slot;
+        if ((syncedSlots & bit) != 0) return;
+        long base = ensureMapped(slot);
+        MemoryUtil.memCopy(shadow, base, size);
+        syncedSlots |= bit;
+    }
+
+    /**
+     * writeToBuffer 写入多槽 uniform 缓冲前更新主机侧 shadow：其它槽会被标记为待同步，
+     * 等到它们成为当前槽时由 {@link #syncSlot(int)} 补上。若前面发生过无法读回源的 GPU 拷贝，
+     * 只有整段重写能恢复 shadow；只写一部分时保守拒绝，避免把残缺内容同步到其它槽。
+     */
+    synchronized void prepareUniformWrite(long offset, ByteBuffer source) {
+        if (!slotCopies) return;
+        int length = source.remaining();
+        if (offset < 0 || offset + length > size) return;
+        if (!shadowValid) {
+            if (offset != 0 || length != size) {
+                throw new IllegalStateException("Partial write after an unreadable GPU copy into a slot-copied uniform buffer");
+            }
+            shadowValid = true;
+        }
+        MemoryUtil.memCopy(MemoryUtil.memAddress(source), shadow + offset, length);
+        syncedSlots = 1L << slotIndex();
+        if (length > 0) hostAuthoritative = true;
+    }
+
+    /** GPU 侧拷贝也更新 shadow，供本帧之后切换槽时同步。 */
+    synchronized void prepareUniformCopy(long offset, ByteBuffer source) {
+        prepareUniformWrite(offset, source);
+    }
+
+    /** 无法从主机读源、直接拷进各槽副本后调用：shadow 不再可信，但各槽已经在 GPU 上保持一致。 */
+    synchronized void noteUnshadowedGpuCopy() {
+        if (!slotCopies) return;
+        shadowValid = false;
+        syncedSlots = (1L << buffers.length) - 1;
+        hostAuthoritative = false;
+    }
 
     /**
      * Whether indirect parameters in this buffer can be read on the CPU: either a mapping is already open, or
@@ -143,16 +243,19 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     /** uniform 直写只收“纯 uniform 用途”（含拷贝位）的缓冲，复合用途块仍要留在设备本地。 */
     private static final int DIRECT_UNIFORM_USAGES = GpuBuffer.USAGE_UNIFORM
             | GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_COPY_SRC;
-
     /**
      * 是否分配在 HOST_VISIBLE | HOST_COHERENT 内存里。映射型 buffer 一直如此；directWrites 打开且
-     * 设备是统一内存（unifiedMemory）时，只给纯 uniform 缓冲（Minecraft 的 GlobalSettingsUniform /
-     * ProjectionMatrixBuffer，usage 为 UNIFORM|COPY_DST）也走这条路，好让 writeToBuffer 直接
-     * memcpy 进常驻映射（见 LavaFlowCommandEncoder.writeToBuffer）。非 UMA 独立显卡上 uniform 留在
-     * device-local，避免 GPU 每次通过总线读系统内存。带 USAGE_UNIFORM 的复合用途缓冲（例如
-     * LavaFlowTransientMemory 的 ALL_GPU_USAGES 块，还含 VERTEX/INDEX/INDIRECT 等位）不能顺手
-     * 改成 host-visible，否则 16 MiB 的“设备本地”暂存块会整体掉进系统内存。单独抽出来是为了
-     * 让内存选择逻辑能单测。
+     * 设备是统一内存（unifiedMemory）时，纯 uniform 缓冲（Minecraft 的 GlobalSettingsUniform /
+     * ProjectionMatrixBuffer，usage 为 UNIFORM|COPY_DST）和纯间接参数缓冲（usage 为
+     * INDIRECT_PARAMETERS|COPY_DST）也走这条路，好让 writeToBuffer 直接 memcpy 进常驻映射。
+     * uniform 是为了省掉每帧的 staging 拷贝；间接参数还必须让 drawIndexedIndirect 能在 CPU 上
+     * 读出顶点数并展开，否则 maxPassVertices 的几何预算看不到 indirect 几何，真机仍会在单通道
+     * 里塞下整批间接绘制而 VK_ERROR_DEVICE_LOST。
+     *
+     * <p>非 UMA 独立显卡上这两类缓冲留在 device-local，避免 GPU 每次通过总线读系统内存。带
+     * USAGE_UNIFORM 或 VERTEX/INDEX 的复合用途缓冲（例如 LavaFlowTransientMemory 的
+     * ALL_GPU_USAGES 块）不能顺手改成 host-visible，否则 16 MiB 的“设备本地”暂存块会整体掉进
+     * 系统内存。单独抽出来是为了让内存选择逻辑能单测。
      */
     static boolean hostVisibleMemory(int usage, boolean directWrites, boolean unifiedMemory) {
         return (usage & (GpuBuffer.USAGE_MAP_READ | GpuBuffer.USAGE_MAP_WRITE)) != 0
@@ -169,7 +272,7 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
         if (unreadableReported) return;
         unreadableReported = true;
         LOGGER.log(System.Logger.Level.INFO,
-                "Indirect parameters are not CPU-readable: buffer=" + Long.toHexString(buffer)
+                "Indirect parameters are not CPU-readable: buffer=" + Long.toHexString(buffers[0])
                         + " size=" + size + " read=" + offset + "+" + length + " usage=" + usage
                         + " hostAuthoritative=" + hostAuthoritative
                         + "; issuing one indirect command per draw");
@@ -188,45 +291,44 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
      * copy sees whatever the render thread wrote.
      */
     synchronized boolean tryReadBack(long offset, long length, long destination) {
-        if (mappedPhysicalBase != 0) {
-            MemoryUtil.memCopy(mappedPhysicalBase + offset, destination, length);
+        int slot = slotIndex();
+        if (mappedBases[slot] != 0) {
+            MemoryUtil.memCopy(mappedBases[slot] + offset, destination, length);
             return true;
         }
         if (!hostVisible()) return false;
         try (MemoryStack stack = stackPush()) {
             PointerBuffer pointer = stack.mallocPointer(1);
-            if (vkMapMemory(context.device(), memory, offset, length, 0, pointer) != VK_SUCCESS) return false;
+            if (vkMapMemory(context.device(), memories[slot], offset, length, 0, pointer) != VK_SUCCESS) return false;
             try {
                 MemoryUtil.memCopy(pointer.get(0), destination, length);
             } finally {
-                vkUnmapMemory(context.device(), memory);
+                vkUnmapMemory(context.device(), memories[slot]);
             }
             return true;
         }
     }
 
     /**
-     * 已映射时返回这段区间的只读视图，未映射（或区间不合法）时返回 null。
+     * 若常驻映射已经开着，把这段字节直接写进去，并把主机副本判定为准。
      *
-     * <p>只给诊断用：常驻映射是同一块 VkDeviceMemory 的地址，主机能读回自己刚写进去的字节，于是
-     * 拷贝进 GPU 缓冲之前就能把源字节查一遍，不必等一次 GPU 回读。
-     */
-    /**
-     * 只给 {@code -Dlavaflow.forceIndirectExpand} 用：间接参数本来就由 CPU 生成，写进同一块
-     * 常驻映射，主机副本始终为准。与 26.4 同源。
+     * <p>只给 {@code -Dlavaflow.forceIndirectExpand} 用：间接参数本来就由 CPU 生成，写进同一块
+     * host-visible 内存之后，CPU 立刻能读回购参数，于是绘制可以全部展开成普通 vkCmdDrawIndexed，
+     * GPU 侧不再需要 DRAW_INDIRECT —— 用来判定闪的画面是否由这条路径引入。
      */
     synchronized boolean writeMappedIfAvailable(long offset, ByteBuffer source) {
         if (!hostVisibleMemory || closed) return false;
         if (offset < 0 || offset + source.remaining() > size) return false;
-        long base = mappedPhysicalBase;
-        if (base == 0) base = ensureMapped();
+        int slot = slotIndex();
+        long base = mappedBases[slot];
+        if (base == 0) base = ensureMapped(slot);
         MemoryUtil.memCopy(MemoryUtil.memAddress(source), base + offset, source.remaining());
         hostAuthoritative = true;
         return true;
     }
 
     ByteBuffer mappedView(long offset, long length) {
-        long base = mappedPhysicalBase;
+        long base = mappedBases[slotIndex()];
         if (base == 0 || offset < 0 || length < 0 || offset + length > size) return null;
         return MemoryUtil.memByteBuffer(base + offset, (int) length);
     }
@@ -243,7 +345,7 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
         // 通常把 allocation 补齐到更大，于是这条 flush 会被 validation 报
         // VUID-VkMappedMemoryRange-size-01390。Minecraft 自带的 Vulkan 后端
         // （VMA + vmaMapMemory/vmaUnmapMemory）同样从不 flush，只靠一致内存。
-        long base = ensureMapped();
+        long base = ensureMapped(slotIndex());
         // memAddress 给的就是 buffer 在 position() 处的地址（原始基址要 memAddress0），补第二次
         // position 就把偏移算了两遍：position 非 0 时拷走的是越过预期位置的数据。长度用的是
         // remaining()，即 [position, limit)，地址这边同样只需要 memAddress 本身。
@@ -260,7 +362,7 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
         if (length > Integer.MAX_VALUE) throw new IllegalArgumentException("Mappings larger than 2 GiB are unsupported");
         // 与 write() 共用同一个常驻映射：一块 VkDeviceMemory 同时只能有一个映射，所以这里不再自己
         // vkMapMemory，只按 offset 取视图。视图可以同时开多个，各自 close 时只减计数。
-        long base = ensureMapped();
+        long base = ensureMapped(slotIndex());
         ByteBuffer data = MemoryUtil.memByteBuffer(base + offset, (int) length);
         if (write) hostAuthoritative = true;
         liveViews++;
@@ -274,8 +376,8 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
      *
      * <p>以前这里是 {@code AtomicBoolean} + lambda：每次 map 多两个对象，而且 lambda 的参数位置上写着
      * {@code data.duplicate()}，参数是<b>先求值后传参</b>的，所以哨兵即使关着（默认关闭）也照样每次
-     * 分配一个 ByteBuffer。现在回收状态挂在这个对象上（视图对象本身反正要分配），duplicate 移进
-     * ENABLED 判断里面。
+     * 分配一个 ByteBuffer。区块网格就是走这条路上传的，进世界时每帧成千上万次，白扔的对象全压在
+     * 年轻代上。现在回收状态挂在这个对象上（视图对象本身反正要分配），duplicate 移到 ENABLED 判断里面。
      */
     private static final class ViewRelease implements Runnable {
         private final LavaFlowGpuBuffer buffer;
@@ -306,23 +408,23 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
     }
 
     /**
-     * Establishes the buffer's single persistent mapping and returns its base.
+     * Establishes the persistent mapping for {@code slot} and returns its base.
      *
      * <p>Vulkan allows one mapping per VkDeviceMemory, so {@code write} and {@code map} share this one
      * rather than each mapping a range of its own. It covers the whole buffer, is created on first use,
-     * and is released by {@link #close()}. It also makes {@link #mappedPhysicalBase} meaningful for the
+     * and is released by {@link #close()}. It also makes {@link #mappedPhysicalBase()} meaningful for the
      * indirect-draw fallback: once the buffer has been written from the host, that view holds the same
      * bytes the GPU reads, because every mappable buffer is HOST_COHERENT.
      */
-    private long ensureMapped() {
-        long base = mappedPhysicalBase;
+    private long ensureMapped(int slot) {
+        long base = mappedBases[slot];
         if (base != 0) return base;
         try (MemoryStack stack = stackPush()) {
             PointerBuffer pointer = stack.mallocPointer(1);
-            check(vkMapMemory(context.device(), memory, 0, size, 0, pointer), "vkMapMemory");
+            check(vkMapMemory(context.device(), memories[slot], 0, size, 0, pointer), "vkMapMemory");
             base = pointer.get(0);
         }
-        mappedPhysicalBase = base;
+        mappedBases[slot] = base;
         return base;
     }
 
@@ -332,24 +434,30 @@ final class LavaFlowGpuBuffer implements GpuBuffer {
         if (closed) return;
         if (liveViews != 0) throw new IllegalStateException("Cannot close a buffer with an open mapping");
         closed = true;
+        if (slotCopies) device.unregisterSlotBuffer(this);
         if (LavaFlowDevice.DEBUG_BUFFERS) {
-            LavaFlowDevice.recordDebug("buf close h=" + Long.toHexString(buffer) + " u=0x" + Integer.toHexString(usage)
+            LavaFlowDevice.recordDebug("buf close h=" + Long.toHexString(buffers[0]) + " u=0x" + Integer.toHexString(usage)
                     + " sz=" + size + " f=" + LavaFlowFrameStats.totalFrames());
         }
-        if (mappedPhysicalBase != 0) {
-            vkUnmapMemory(context.device(), memory);
-            mappedPhysicalBase = 0;
+        for (int slot = 0; slot < buffers.length; slot++) {
+            if (mappedBases[slot] != 0) {
+                vkUnmapMemory(context.device(), memories[slot]);
+                mappedBases[slot] = 0;
+            }
         }
+        if (shadow != NULL) MemoryUtil.nmemFree(shadow);
         LavaFlowFrameStats.bufferRetired();
-        device.invalidateDescriptorCache(buffer);
+        for (long buffer : buffers) device.invalidateDescriptorCache(buffer);
         device.defer(this::destroyNow);
     }
 
     private void destroyNow() {
         if (LavaFlowDevice.DEBUG_BUFFERS) {
-            LavaFlowDevice.recordDebug("buf destroy h=" + Long.toHexString(buffer) + " f=" + LavaFlowFrameStats.totalFrames());
+            LavaFlowDevice.recordDebug("buf destroy h=" + Long.toHexString(buffers[0]) + " f=" + LavaFlowFrameStats.totalFrames());
         }
-        vkDestroyBuffer(context.device(), buffer, null);
-        vkFreeMemory(context.device(), memory, null);
+        for (int slot = 0; slot < buffers.length; slot++) {
+            vkDestroyBuffer(context.device(), buffers[slot], null);
+            vkFreeMemory(context.device(), memories[slot], null);
+        }
     }
 }

@@ -94,6 +94,22 @@ final class LavaFlowSync {
         return LavaFlowLog.flag("lavaflow.pendingPassDirectWrites");
     }
 
+    /**
+     * 纯 uniform 缓冲按提交槽分副本（默认开，-Dlavaflow.slotUniformBuffers=false 关闭）。
+     *
+     * <p>Minecraft 的 GlobalSettingsUniform 与 ProjectionMatrixBuffer 每帧重写同一份 uniform 缓冲。
+     * 单份存储下三槽流水里的在飞槽引用了它，directWrites 的跨帧保护只能让 writeToBuffer 回落
+     * staging 拷贝 + 全局内存屏障；每槽独立 VkBuffer 后，本帧直写本槽副本，不再碰到在飞槽正在读的
+     * 旧内容，稳定帧可以省掉每帧两笔拷贝和随之而来的屏障。只对纯 uniform（无 MAP/顶点/索引等复合
+     * 用途）的 HOST_VISIBLE 缓冲生效，写入路径维护主机 shadow，切槽时补齐未同步的槽。
+     *
+     * <p>每次现读属性而不是存成 {@code static final}：测试要在同一个 JVM 里用
+     * {@code setSwitches} 开关它，缓存成常量后测试改属性也不会生效。
+     */
+    static boolean slotUniformBuffers() {
+        return LavaFlowLog.flagDefaultTrue("lavaflow.slotUniformBuffers");
+    }
+
     private LavaFlowSync() {}
 
     static void logConfiguration() {
@@ -101,6 +117,7 @@ final class LavaFlowSync {
                 + " warBarrier=" + COPY_WAR_BARRIER
                 + " serializeSubmit=" + serializeSubmit()
                 + " directWrites=" + DIRECT_WRITES
-                + " pendingPassDirectWrites=" + pendingPassDirectWrites());
+                + " pendingPassDirectWrites=" + pendingPassDirectWrites()
+                + " slotUniformBuffers=" + slotUniformBuffers());
     }
 }

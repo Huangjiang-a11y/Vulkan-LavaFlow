@@ -57,6 +57,10 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
     private SubmitBatch completingBatch;
     private LavaFlowDescriptorCache descriptorCache;
     private boolean closed;
+    /** 渲染线程当前录制所用的提交槽；带槽位副本的 uniform 缓冲按它选 VkBuffer。 */
+    private int activeSubmitSlot;
+    /** 按提交槽分副本的纯 uniform 缓冲（-Dlavaflow.slotUniformBuffers=false 可关）；切槽时逐个补内容。 */
+    private final List<LavaFlowGpuBuffer> slotBuffers = new ArrayList<>();
 
     static final class SubmitBatch {
         final List<AutoCloseable> resources;
@@ -229,6 +233,18 @@ public final class LavaFlowDevice implements GpuDeviceBackend {
 
     LavaFlowVulkanContext context() { return context; }
     LavaFlowDescriptorCache descriptorCache() { return descriptorCache; }
+    int activeSubmitSlot() { return activeSubmitSlot; }
+    void setActiveSubmitSlot(int slot) { activeSubmitSlot = slot; }
+    void registerSlotBuffer(LavaFlowGpuBuffer buffer) { slotBuffers.add(buffer); }
+    void unregisterSlotBuffer(LavaFlowGpuBuffer buffer) {
+        for (int i = 0; i < slotBuffers.size(); i++) {
+            if (slotBuffers.get(i) == buffer) {
+                slotBuffers.remove(i);
+                return;
+            }
+        }
+    }
+    List<LavaFlowGpuBuffer> slotBuffers() { return slotBuffers; }
 
     /**
      * Retires the cached descriptor sets and buffer views that reference {@code handle}, because
